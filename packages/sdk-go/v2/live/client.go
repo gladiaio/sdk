@@ -124,8 +124,12 @@ func (c *Client) ConnectSession(opts ConnectSessionOptions, handlers SessionHand
 
 // Get fetches a live job by ID.
 func (c *Client) Get(ctx context.Context, jobID string) (*LiveV2Response, error) {
+	path, err := c.core.BuildJobEndpoint(jobID)
+	if err != nil {
+		return nil, err
+	}
 	var out LiveV2Response
-	err := c.http.JSON(ctx, http.MethodGet, c.core.BuildJobEndpoint(jobID), &out,
+	err = c.http.JSON(ctx, http.MethodGet, path, &out,
 		network.WithTimeout(c.opts.LiveTimeouts.Get))
 	return &out, err
 }
@@ -143,7 +147,11 @@ func (c *Client) List(ctx context.Context, params LiveV2ListParams) (*LiveV2List
 
 // Delete deletes a live job.
 func (c *Client) Delete(ctx context.Context, jobID string) (bool, error) {
-	res, err := c.http.Delete(ctx, c.core.BuildJobEndpoint(jobID), network.WithTimeout(c.opts.LiveTimeouts.Delete))
+	path, err := c.core.BuildJobEndpoint(jobID)
+	if err != nil {
+		return false, err
+	}
+	res, err := c.http.Delete(ctx, path, network.WithTimeout(c.opts.LiveTimeouts.Delete))
 	if err != nil {
 		return false, err
 	}
@@ -153,7 +161,11 @@ func (c *Client) Delete(ctx context.Context, jobID string) (bool, error) {
 
 // GetFile downloads live job audio.
 func (c *Client) GetFile(ctx context.Context, jobID string) ([]byte, error) {
-	res, err := c.http.Get(ctx, c.core.BuildJobFileEndpoint(jobID), network.WithTimeout(c.opts.LiveTimeouts.GetFile))
+	path, err := c.core.BuildJobFileEndpoint(jobID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.http.Get(ctx, path, network.WithTimeout(c.opts.LiveTimeouts.GetFile))
 	if err != nil {
 		return nil, err
 	}
