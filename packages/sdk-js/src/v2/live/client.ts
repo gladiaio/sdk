@@ -3,6 +3,7 @@ import { HttpClient } from '../../network/httpClient.js'
 import { WebSocketClient } from '../../network/wsClient.js'
 import type { Region } from '../../types.js'
 import { buildListUrl } from '../build-list-url.js'
+import { buildJobUrl } from '../job-id.js'
 import type {
   LiveV2InitRequest,
   LiveV2InitResponse,
@@ -82,7 +83,7 @@ export class LiveV2Client {
    * @returns The full job response including status and result if done.
    */
   async get(jobId: string): Promise<LiveV2Response> {
-    return this.httpClient.get<LiveV2Response>(`/v2/live/${jobId}`, {
+    return this.httpClient.get<LiveV2Response>(buildJobUrl('/v2/live', jobId), {
       requestTimeout: this.liveTimeouts.get,
     })
   }
@@ -109,7 +110,7 @@ export class LiveV2Client {
    * @throws When the server responds with an error HTTP status (e.g. 404).
    */
   async delete(jobId: string): Promise<boolean> {
-    const response = await this.httpClient.delete<Response>(`/v2/live/${jobId}`, {
+    const response = await this.httpClient.delete<Response>(buildJobUrl('/v2/live', jobId), {
       rawResponse: true,
       requestTimeout: this.liveTimeouts.delete,
     })
@@ -123,7 +124,7 @@ export class LiveV2Client {
    * @returns The raw audio file as an `ArrayBuffer`.
    */
   async getFile(jobId: string): Promise<ArrayBuffer> {
-    const response = await this.httpClient.get<Response>(`/v2/live/${jobId}/file`, {
+    const response = await this.httpClient.get<Response>(buildJobUrl('/v2/live', jobId, 'file'), {
       rawResponse: true,
       requestTimeout: this.liveTimeouts.getFile,
     })
