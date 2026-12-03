@@ -86,9 +86,12 @@ func (c *Client) UploadFile(ctx context.Context, path string) (*PreRecordedV2Aud
 
 // Get fetches a job by ID.
 func (c *Client) Get(ctx context.Context, jobID string) (*PreRecordedV2Response, error) {
+	path, err := c.core.BuildJobEndpoint(jobID)
+	if err != nil {
+		return nil, err
+	}
 	var out PreRecordedV2Response
-	path := c.core.BuildJobEndpoint(jobID)
-	err := c.http.JSON(ctx, http.MethodGet, path, &out, network.WithTimeout(c.opts.PreRecordedTimeouts.Get))
+	err = c.http.JSON(ctx, http.MethodGet, path, &out, network.WithTimeout(c.opts.PreRecordedTimeouts.Get))
 	return &out, err
 }
 
@@ -105,7 +108,11 @@ func (c *Client) List(ctx context.Context, params PreRecordedV2ListParams) (*Pre
 
 // Delete removes a job.
 func (c *Client) Delete(ctx context.Context, jobID string) (bool, error) {
-	res, err := c.http.Delete(ctx, c.core.BuildJobEndpoint(jobID), network.WithTimeout(c.opts.PreRecordedTimeouts.Delete))
+	path, err := c.core.BuildJobEndpoint(jobID)
+	if err != nil {
+		return false, err
+	}
+	res, err := c.http.Delete(ctx, path, network.WithTimeout(c.opts.PreRecordedTimeouts.Delete))
 	if err != nil {
 		return false, err
 	}
@@ -115,7 +122,11 @@ func (c *Client) Delete(ctx context.Context, jobID string) (bool, error) {
 
 // GetFile downloads job audio bytes.
 func (c *Client) GetFile(ctx context.Context, jobID string) ([]byte, error) {
-	res, err := c.http.Get(ctx, c.core.BuildJobFileEndpoint(jobID), network.WithTimeout(c.opts.PreRecordedTimeouts.GetFile))
+	path, err := c.core.BuildJobFileEndpoint(jobID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.http.Get(ctx, path, network.WithTimeout(c.opts.PreRecordedTimeouts.GetFile))
 	if err != nil {
 		return nil, err
 	}
@@ -128,9 +139,12 @@ func (c *Client) Poll(ctx context.Context, jobID string, interval time.Duration)
 	if interval <= 0 {
 		interval = 3 * time.Second
 	}
+	path, err := c.core.BuildJobEndpoint(jobID)
+	if err != nil {
+		return nil, err
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	path := c.core.BuildJobEndpoint(jobID)
 	type pollSnapshot struct {
 		Status    string `json:"status"`
 		ErrorCode *int   `json:"error_code"`

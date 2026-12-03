@@ -3,7 +3,20 @@ package v2
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 )
+
+// jobIDPattern matches a canonical UUID (8-4-4-4-12 hex). Job IDs are interpolated into request
+// paths, so anything else (`/`, `..`, `?`, `#`, absolute URLs, ...) is rejected to prevent path traversal.
+var jobIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// ValidateJobID returns an error unless jobID is a canonical UUID.
+func ValidateJobID(jobID string) error {
+	if !jobIDPattern.MatchString(jobID) {
+		return fmt.Errorf("invalid job id %q: expected a UUID", jobID)
+	}
+	return nil
+}
 
 // JobCore provides shared list/get/delete helpers for live and pre-recorded collections.
 type JobCore struct {
@@ -11,14 +24,20 @@ type JobCore struct {
 	Kind     string
 }
 
-// BuildJobEndpoint returns `/v2/.../{id}`.
-func (c *JobCore) BuildJobEndpoint(jobID string) string {
-	return c.BasePath + "/" + jobID
+// BuildJobEndpoint returns `/v2/.../{id}` after validating jobID.
+func (c *JobCore) BuildJobEndpoint(jobID string) (string, error) {
+	if err := ValidateJobID(jobID); err != nil {
+		return "", err
+	}
+	return c.BasePath + "/" + jobID, nil
 }
 
-// BuildJobFileEndpoint returns `/v2/.../{id}/file`.
-func (c *JobCore) BuildJobFileEndpoint(jobID string) string {
-	return c.BasePath + "/" + jobID + "/file"
+// BuildJobFileEndpoint returns `/v2/.../{id}/file` after validating jobID.
+func (c *JobCore) BuildJobFileEndpoint(jobID string) (string, error) {
+	if err := ValidateJobID(jobID); err != nil {
+		return "", err
+	}
+	return c.BasePath + "/" + jobID + "/file", nil
 }
 
 // BuildListEndpoint encodes list params into a collection URL.
