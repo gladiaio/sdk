@@ -89,13 +89,14 @@ const defaultOptions: InternalGladiaClientOptions = {
  * Entrypoint for Gladia SDK.
  */
 export class GladiaClient {
-  private options: InternalGladiaClientOptions
+  // True private field so `JSON.stringify(client)` cannot leak apiKey / options.
+  #options: InternalGladiaClientOptions
 
   constructor(options?: GladiaClientOptions) {
     if (options?.httpHeaders) {
       options.httpHeaders = normalizeGladiaHeaders(options.httpHeaders)
     }
-    this.options = deepMergeObjects(defaultOptions, options)
+    this.#options = deepMergeObjects(defaultOptions, options)
   }
 
   preRecordedV2(options?: GladiaClientOptions): PreRecordedV2Client {
@@ -103,7 +104,7 @@ export class GladiaClient {
       options.httpHeaders = normalizeGladiaHeaders(options.httpHeaders)
     }
 
-    const mergedOptions = deepMergeObjects(this.options, options)
+    const mergedOptions = deepMergeObjects(this.#options, options)
     if (mergedOptions.apiKey) {
       mergedOptions.httpHeaders = deepMergeObjects(mergedOptions.httpHeaders, {
         'x-gladia-key': mergedOptions.apiKey,
@@ -123,7 +124,7 @@ export class GladiaClient {
       options.httpHeaders = normalizeGladiaHeaders(options.httpHeaders)
     }
 
-    const mergedOptions = deepMergeObjects(this.options, options)
+    const mergedOptions = deepMergeObjects(this.#options, options)
     if (mergedOptions.apiKey) {
       mergedOptions.httpHeaders = deepMergeObjects(mergedOptions.httpHeaders, {
         'x-gladia-key': mergedOptions.apiKey,

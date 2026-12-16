@@ -28,6 +28,20 @@ def patched_async_live_v2_client(monkeypatch):
   return created_clients
 
 
+def test_client_repr_and_options_do_not_leak_api_key():
+  secret = "super-secret-api-key"
+  client = GladiaClient(
+    api_key=secret,
+    api_url="https://api.example.com",
+    http_headers={"x-gladia-key": secret, "X-Custom": "1"},
+  )
+  assert client.options.api_key == secret
+  assert secret not in repr(client)
+  assert secret not in repr(client.options)
+  assert "[REDACTED]" in repr(client.options)
+  assert "X-Custom" in repr(client.options)
+
+
 def test_async_live_v2_merges_inline_overrides(patched_async_live_v2_client):
   base_headers = {"x-gladia-version": "base", "Base-Header": "keep"}
   base_options = GladiaClientOptions(

@@ -191,6 +191,46 @@ def test_enrich_http_error_appends_suggestions():
   assert "did you mean" in str(enriched)
 
 
+def test_http_error_redacts_sensitive_headers_and_omits_payload_from_repr(monkeypatch):
+  client = new_http_client(retry=HttpRetryOptions(max_attempts=1, status_codes=[(500, 599)]))
+
+  async def fake_request(method, url, **kwargs):
+    return make_response(
+      500,
+      body=json.dumps({"message": "boom", "request_id": "G-1", "transcript": "secret speech"}),
+      headers={
+        "x-aipi-call-id": "call-1",
+        "x-gladia-key": "secret-key",
+        "authorization": "Bearer secret",
+        "cookie": "session=abc",
+        "content-type": "application/json",
+      },
+    )
+
+  monkeypatch.setattr(client._client, "request", fake_request)
+
+  with pytest.raises(HttpError) as exc_info:
+    run(client.get("/fail"))
+
+  err = exc_info.value
+  assert err.response_headers.get("x-aipi-call-id") == "call-1"
+  assert err.response_headers.get("content-type") == "application/json"
+  assert "x-gladia-key" not in err.response_headers
+  assert "authorization" not in err.response_headers
+  assert "cookie" not in err.response_headers
+  assert err.response_body == {
+    "message": "boom",
+    "request_id": "G-1",
+    "transcript": "secret speech",
+  }
+  rendered = repr(err)
+  assert "secret-key" not in rendered
+  assert "Bearer secret" not in rendered
+  assert "secret speech" not in rendered
+  assert "response_body" not in rendered
+  assert "response_headers" not in rendered
+
+
 def test_methods_and_url(monkeypatch):
   calls: list[tuple[str, str]] = []
 
