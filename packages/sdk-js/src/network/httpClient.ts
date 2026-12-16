@@ -5,13 +5,23 @@ import type { Headers } from './types.js'
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
+const SENSITIVE_HEADERS = new Set(['x-gladia-key', 'authorization', 'cookie'])
+
+function stripSensitiveHeaders(headers: Headers): Headers {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !SENSITIVE_HEADERS.has(name.toLowerCase()))
+  )
+}
+
 export class HttpError extends Error {
   readonly method: HttpMethod
   readonly status: number
   readonly url: string
   readonly id?: string
   readonly requestId?: string
+  /** Present for debugging; non-enumerable so `JSON.stringify(error)` does not dump it. */
   readonly responseBody?: string | Record<string, unknown>
+  /** Present for debugging; sensitive headers are redacted and the field is non-enumerable. */
   readonly responseHeaders?: Headers
 
   constructor(
@@ -43,8 +53,20 @@ export class HttpError extends Error {
     this.status = status
     this.id = id
     this.requestId = requestId
-    this.responseBody = responseBody
-    this.responseHeaders = headers
+    // Keep body/headers accessible for intentional inspection, but exclude them from
+    // enumerable dumps (JSON.stringify, structured logs that serialize own props).
+    Object.defineProperty(this, 'responseBody', {
+      value: responseBody,
+      enumerable: false,
+      writable: false,
+      configurable: true,
+    })
+    Object.defineProperty(this, 'responseHeaders', {
+      value: headers ? stripSensitiveHeaders(headers) : undefined,
+      enumerable: false,
+      writable: false,
+      configurable: true,
+    })
   }
 }
 
@@ -61,7 +83,7 @@ async function createHttpError(
   let headers: Headers | undefined
   try {
     id = response.headers.get('x-aipi-call-id') ?? undefined
-    headers = Object.fromEntries(response.headers.entries())
+    headers = stripSensitiveHeaders(Object.fromEntries(response.headers.entries()))
     responseBody = await response.text()
     try {
       responseBody = JSON.parse(responseBody) as Record<string, any>
@@ -151,15 +173,6 @@ function isAbortError(error: unknown): boolean {
 }
 
 const MAX_REDIRECTS = 20
-const CROSS_ORIGIN_SENSITIVE_HEADERS = new Set(['x-gladia-key', 'authorization', 'cookie'])
-
-function stripSensitiveHeaders(headers: Headers): Headers {
-  return Object.fromEntries(
-    Object.entries(headers).filter(
-      ([name]) => !CROSS_ORIGIN_SENSITIVE_HEADERS.has(name.toLowerCase())
-    )
-  )
-}
 
 async function fetchFollowingRedirects(
   selectedFetch: typeof fetch,

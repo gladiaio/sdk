@@ -16,6 +16,15 @@ from gladiaio_sdk.network.helper import build_url, matches_status
 
 _schema_field_names_cache: dict[str, frozenset[str]] = {}
 
+_SENSITIVE_HEADERS = frozenset({"x-gladia-key", "authorization", "cookie"})
+
+
+def _strip_sensitive_headers(headers: dict[str, str] | None) -> dict[str, str]:
+  """Drop credential-bearing headers before retaining them on errors or logs."""
+  if not headers:
+    return {}
+  return {k: v for k, v in headers.items() if k.lower() not in _SENSITIVE_HEADERS}
+
 
 def _protect_credentials(request: httpx.Request, *, origin: httpx.URL) -> None:
   """HTTPX calls request hooks before each redirect hop."""
@@ -24,7 +33,7 @@ def _protect_credentials(request: httpx.Request, *, origin: httpx.URL) -> None:
     origin.host,
     origin.port,
   ):
-    for header in ("x-gladia-key", "authorization", "cookie"):
+    for header in _SENSITIVE_HEADERS:
       request.headers.pop(header, None)
 
 
@@ -295,9 +304,17 @@ class HttpError(Exception):
     self.id = id
     self.request_id = request_id
     self.response_body = response_body
-    self.response_headers = dict(response_headers or {})
+    self.response_headers = _strip_sensitive_headers(response_headers)
     self.validation_errors = validation_errors
     self.invalid_parameters = list(invalid_parameters or [])
+
+  def __repr__(self) -> str:
+    # Omit response_body / response_headers from the default repr so logging
+    # patterns that dump exceptions do not retain credentials or large payloads.
+    return (
+      f"HttpError(message={str(self)!r}, method={self.method!r}, "
+      f"url={self.url!r}, status={self.status})"
+    )
 
 
 def enrich_http_error_with_field_suggestions(

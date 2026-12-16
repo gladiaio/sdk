@@ -46,6 +46,15 @@ describe('GladiaClient', () => {
     expect(httpHeaders['x-gladia-key']).toBe('key-123')
   })
 
+  it('does not leak apiKey via JSON.stringify(client)', () => {
+    const secret = 'super-secret-api-key'
+    const gladiaClient = new GladiaClient({ apiKey: secret })
+    const serialized = JSON.stringify(gladiaClient)
+    expect(serialized).not.toContain(secret)
+    expect(serialized).toBe('{}')
+    expect(Object.keys(gladiaClient)).not.toContain('options')
+  })
+
   it('per-call options merge with client options and keep version appended', () => {
     const gladiaClient = new GladiaClient({ httpHeaders: { 'x-base': 'a' }, apiKey: 'abc' })
     gladiaClient.liveV2({ httpHeaders: { 'x-override': 'b' } })

@@ -81,6 +81,10 @@ class GladiaClient:
       kwargs["api_key"] = os.environ.get("GLADIA_API_KEY")
     self.options = args[0] if len(args) > 0 and args[0] else GladiaClientOptions(**kwargs)
 
+  def __repr__(self) -> str:
+    # Avoid dumping options (and thus api_key / credential headers) via default repr.
+    return f"GladiaClient(api_url={self.options.api_url!r})"
+
   @overload
   def pre_recorded_v2(
     self,

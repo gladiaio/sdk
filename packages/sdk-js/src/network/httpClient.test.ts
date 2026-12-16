@@ -312,6 +312,55 @@ describe('HttpClient', () => {
     expect(calls).toBe(1) // Only initial attempt, no retries
   })
 
+  it('redacts sensitive headers and keeps body/headers non-enumerable on HttpError', async () => {
+    mockFetch.mockImplementation(() => {
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'boom', request_id: 'G-1' }), {
+          status: 500,
+          statusText: 'Internal Server Error',
+          headers: {
+            'x-aipi-call-id': 'call-1',
+            'x-gladia-key': 'secret-key',
+            authorization: 'Bearer secret',
+            cookie: 'session=abc',
+            'content-type': 'application/json',
+          },
+        })
+      )
+    })
+
+    const client = new HttpClient({
+      baseUrl: BASE,
+      retry: { maxAttempts: 1, statusCodes: [[500, 599]], delay: () => 0 },
+      timeout: 2_000,
+    })
+
+    const err = await client.get(`${BASE}/fail`).then(
+      () => {
+        throw new Error('expected HttpError')
+      },
+      (e: unknown) => e as HttpError
+    )
+
+    expect(err).toBeInstanceOf(HttpError)
+    expect(err.responseHeaders).toEqual({
+      'x-aipi-call-id': 'call-1',
+      'content-type': 'application/json',
+    })
+    expect(err.responseHeaders).not.toHaveProperty('x-gladia-key')
+    expect(err.responseHeaders).not.toHaveProperty('authorization')
+    expect(err.responseHeaders).not.toHaveProperty('cookie')
+    expect(err.responseBody).toEqual({ message: 'boom', request_id: 'G-1' })
+
+    const serialized = JSON.stringify(err)
+    expect(serialized).not.toContain('secret-key')
+    expect(serialized).not.toContain('Bearer secret')
+    expect(serialized).not.toContain('session=abc')
+    expect(serialized).not.toContain('boom')
+    expect(Object.keys(err)).not.toContain('responseBody')
+    expect(Object.keys(err)).not.toContain('responseHeaders')
+  })
+
   it('retries exactly once with limit 2', async () => {
     let calls = 0
     mockFetch.mockImplementation(() => {

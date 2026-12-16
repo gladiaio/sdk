@@ -108,7 +108,8 @@ class GladiaClientOptions:
   default poll/transcribe deadlines; see ``prerecorded_timeouts``.
   """
 
-  api_key: str | None = os.environ.get("GLADIA_API_KEY")
+  # repr=False so accidental logging / repr(client.options) does not leak the key.
+  api_key: str | None = field(default=os.environ.get("GLADIA_API_KEY"), repr=False)
   api_url: str = os.environ.get("GLADIA_API_URL", "https://api.gladia.io")
   # Only applied to live session creation (POST /v2/live). Other routes ignore it.
   region: Region | None = cast(Region | None, os.environ.get("GLADIA_REGION"))
@@ -125,3 +126,22 @@ class GladiaClientOptions:
   def __post_init__(self) -> None:
     object.__setattr__(self, "http_timeout", max(0, self.http_timeout))
     object.__setattr__(self, "ws_timeout", max(0, self.ws_timeout))
+
+  def __repr__(self) -> str:
+    # api_key is omitted (repr=False); also redact credential headers if present.
+    sensitive = {"x-gladia-key", "authorization", "cookie"}
+    safe_headers = {
+      k: ("[REDACTED]" if k.lower() in sensitive else v) for k, v in self.http_headers.items()
+    }
+    return (
+      f"{self.__class__.__name__}("
+      f"api_url={self.api_url!r}, "
+      f"region={self.region!r}, "
+      f"http_headers={safe_headers!r}, "
+      f"http_retry={self.http_retry!r}, "
+      f"http_timeout={self.http_timeout!r}, "
+      f"prerecorded_timeouts={self.prerecorded_timeouts!r}, "
+      f"live_timeouts={self.live_timeouts!r}, "
+      f"ws_retry={self.ws_retry!r}, "
+      f"ws_timeout={self.ws_timeout!r})"
+    )
