@@ -132,6 +132,29 @@ liveSession.once('ended', () => {
 
 Options the SDK does not type yet are sent as they are: pass them with a cast.
 
+### Reconnects and the resend buffer
+
+When the connection drops, the session reconnects and sends again the audio the server had not acknowledged yet,
+so a short drop loses nothing. By default it keeps all of that audio. If acknowledgments can stop or stay late for
+long, bound it with the second argument of `startSession` or `connectSession`, in seconds of audio (at the
+session's encoding, bit depth, sample rate and channels) or in bytes. Past the bound the oldest audio is dropped,
+and lost if the connection drops before the server acknowledges it: both are reported.
+
+```javascript
+const liveSession = gladiaClient.liveV2().startSession(
+  { encoding: 'wav/pcm', sample_rate: 16000 },
+  { maxResendSeconds: 60 } // or maxResendBytes; default: no bound
+)
+
+liveSession.on('audio_buffer_full', ({ maxBytes, droppedBytes }) => {
+  // acknowledgments are late or stopped: a drop now would lose audio
+})
+
+liveSession.on('audio_lost', ({ bytes, offset, totalBytes }) => {
+  // a reconnect could not resend `bytes` bytes: the server's audio is cut at `offset`
+})
+```
+
 ### Gladia Enterprise options
 
 Options only the Gladia Enterprise API knows (the `apiUrl` of your deployment) are typed on
