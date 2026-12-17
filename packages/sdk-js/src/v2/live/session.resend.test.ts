@@ -212,21 +212,23 @@ describe('LiveV2Session resend buffer', () => {
     }
   )
 
+  // Sizes just past what a default bound would keep: small, so the test stays fast on slow runners
   it('has no bound by default: everything buffered before the first connection is sent', async () => {
     const { session, full, lost } = await startSession({ sample_rate: 16000 })
-    session.sendAudio(new Uint8Array(10 * 60 * 32000)) // 10 minutes
+    session.sendAudio(new Uint8Array(61 * 32000)) // 61 s
     open()
-    expect(sentBytes()).toBe(10 * 60 * 32000)
+    expect(sentBytes()).toBe(61 * 32000)
     expect(full).not.toHaveBeenCalled()
     expect(lost).not.toHaveBeenCalled()
   })
 
   it('has no bound by default with connectSession either', async () => {
     const { session, full } = await startSession({}, {})
-    session.sendAudio(new Uint8Array(5 * 60 * 192000)) // 5 minutes of 48 kHz 16-bit stereo
+    // 20 s of 48 kHz 16-bit stereo: twice what 60 s at the 16 kHz mono fallback would keep
+    session.sendAudio(new Uint8Array(20 * 192000))
     expect(full).not.toHaveBeenCalled()
     open()
-    expect(sentBytes()).toBe(5 * 60 * 192000)
+    expect(sentBytes()).toBe(20 * 192000)
   })
 
   it('keeps everything with an Infinity bound', async () => {
