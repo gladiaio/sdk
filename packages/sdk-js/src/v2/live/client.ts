@@ -11,7 +11,11 @@ import type {
   LiveV2Response,
 } from './generated-types.js'
 import { LiveV2Session } from './session.js'
-import type { LiveV2ConnectSessionOptions, LiveV2EnterpriseInitOptions } from './types.js'
+import type {
+  LiveV2ConnectSessionOptions,
+  LiveV2EnterpriseInitOptions,
+  LiveV2SessionOptions,
+} from './types.js'
 
 /**
  * Client used to interact with Gladia Live Speech-To-Text API.
@@ -47,9 +51,19 @@ export class LiveV2Client {
     })
   }
 
-  startSession(options: LiveV2InitRequest & LiveV2EnterpriseInitOptions): LiveV2Session {
+  /**
+   * Start a new live session.
+   *
+   * @param options the init options sent to `POST /v2/live`
+   * @param sessionOptions options that stay in the SDK, such as the resend buffer's bound
+   */
+  startSession(
+    options: LiveV2InitRequest & LiveV2EnterpriseInitOptions,
+    sessionOptions?: LiveV2SessionOptions
+  ): LiveV2Session {
     return new LiveV2Session({
       options,
+      sessionOptions,
       region: this.region,
       apiUrl: this.apiUrl,
       httpClient: this.httpClient,
@@ -61,7 +75,10 @@ export class LiveV2Client {
    * Connect to an existing live session using its WebSocket URL and session ID.
    * Skips session initialization and connects directly to the WebSocket.
    */
-  connectSession(connectOptions: LiveV2ConnectSessionOptions): LiveV2Session {
+  connectSession(
+    connectOptions: LiveV2ConnectSessionOptions,
+    sessionOptions?: LiveV2SessionOptions
+  ): LiveV2Session {
     const existingSession: LiveV2InitResponse = {
       id: connectOptions.id,
       url: connectOptions.url,
@@ -69,6 +86,7 @@ export class LiveV2Client {
     }
     return new LiveV2Session({
       options: { messages_config: connectOptions.messages_config },
+      sessionOptions,
       existingSession,
       httpClient: this.httpClient,
       webSocketClient: this.webSocketClient,

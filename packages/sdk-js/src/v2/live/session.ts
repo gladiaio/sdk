@@ -1,5 +1,5 @@
 import { EventEmitter } from 'eventemitter3'
-import { concatArrayBuffer, toUint8Array } from '../../helpers.js'
+import { toUint8Array } from '../../helpers.js'
 import { HttpClient } from '../../network/httpClient.js'
 import { WebSocketClient, WebSocketSession, WS_STATES } from '../../network/wsClient.js'
 import type { Region } from '../../types.js'
@@ -10,7 +10,16 @@ import type {
   LiveV2StartSessionMessage,
   LiveV2WebSocketMessage,
 } from './generated-types.js'
-import { LiveV2SessionStatus } from './types.js'
+import { ResendBuffer } from './resend-buffer.js'
+import type {
+  LiveV2AudioBufferFullEvent,
+  LiveV2AudioLostEvent,
+  LiveV2SessionOptions,
+  LiveV2SessionStatus,
+} from './types.js'
+
+/** Resend frames stay well below the server's 1 MiB frame limit. */
+const MAX_RESEND_FRAME_BYTES = 512 * 1024
 
 type EventMap = {
   started: [message: LiveV2InitResponse]
@@ -20,6 +29,44 @@ type EventMap = {
   ended: [message: { code: number; reason?: string }]
   message: [message: LiveV2WebSocketMessage]
   error: [error: Error]
+  audio_buffer_full: [event: LiveV2AudioBufferFullEvent]
+  audio_lost: [event: LiveV2AudioLostEvent]
+}
+
+/**
+ * Bytes per second and per frame of the session's audio, from its init options; the API's defaults
+ * (PCM, 16 bits, 16 kHz, mono) for what is not given.
+ */
+function audioFormat(options: LiveV2InitRequest): { bytesPerSecond: number; frameBytes: number } {
+  const encoding = options.encoding ?? 'wav/pcm'
+  const bytesPerSample = encoding === 'wav/pcm' ? (options.bit_depth ?? 16) / 8 : 1 // A-law, μ-law: 8 bits
+  const channels = options.channels ?? 1
+  const sampleRate = options.sample_rate ?? 16000
+  const frameBytes = bytesPerSample * channels
+  const bytesPerSecond = frameBytes * sampleRate
+  if (!(frameBytes >= 1 && Number.isInteger(frameBytes) && bytesPerSecond > 0)) {
+    return { bytesPerSecond: 32000, frameBytes: 2 }
+  }
+  return { bytesPerSecond, frameBytes }
+}
+
+/**
+ * The resend buffer's bound in bytes, a whole number of audio frames. No bound unless the caller
+ * sets one: the SDK always resent every unacknowledged byte, and still does by default.
+ */
+function maxResendBytes(options: LiveV2InitRequest, sessionOptions?: LiveV2SessionOptions): number {
+  const { maxResendBytes: bytes, maxResendSeconds: seconds = Infinity } = sessionOptions ?? {}
+  if (bytes !== undefined) {
+    if (typeof bytes !== 'number' || !(bytes >= 0)) {
+      throw new RangeError(`maxResendBytes must be a number >= 0 or Infinity, got ${bytes}`)
+    }
+    return Math.floor(bytes)
+  }
+  if (typeof seconds !== 'number' || !(seconds >= 0)) {
+    throw new RangeError(`maxResendSeconds must be a number >= 0 or Infinity, got ${seconds}`)
+  }
+  const { bytesPerSecond, frameBytes } = audioFormat(options)
+  return Math.floor((seconds * bytesPerSecond) / frameBytes) * frameBytes
 }
 
 export class LiveV2Session {
@@ -33,8 +80,10 @@ export class LiveV2Session {
   private webSocketSession: WebSocketSession | null = null
 
   private eventEmitter: EventEmitter | null = new EventEmitter()
-  private bytesSent = 0
-  private audioBuffer: Uint8Array | null = null
+  /** Audio not acknowledged yet, resent after a reconnect (bounded, see LiveV2SessionOptions). */
+  private resendBuffer: ResendBuffer
+  /** Whether the resend buffer is dropping audio: `audio_buffer_full` was emitted, no ack since. */
+  private resendBufferFull = false
 
   private _status: LiveV2SessionStatus = 'starting'
 
@@ -48,6 +97,7 @@ export class LiveV2Session {
     existingSession,
     httpClient,
     webSocketClient,
+    sessionOptions,
   }: {
     options: LiveV2InitRequest
     /** Region query param for POST /v2/live only. Ignored when attaching to an existing session. */
@@ -57,7 +107,11 @@ export class LiveV2Session {
     existingSession?: LiveV2InitResponse
     httpClient: HttpClient
     webSocketClient: WebSocketClient
+    /** SDK-side options, never sent to the API. */
+    sessionOptions?: LiveV2SessionOptions
   }) {
+    // First: a bad bound throws to the caller before any request starts
+    this.resendBuffer = new ResendBuffer(maxResendBytes(options, sessionOptions))
     this.sessionOptions = options
     this.region = region
     this.apiUrl = apiUrl
@@ -104,6 +158,12 @@ export class LiveV2Session {
    * Send an audio chunk to the current live session.
    * If not connected, the audio will be buffered and sent when the session is connected.
    *
+   * The session keeps the audio the server has not acknowledged yet, and sends it again if the
+   * connection drops and reconnects. By default it keeps all of it; with `maxResendSeconds` or
+   * `maxResendBytes` it keeps at most that much: past it the oldest is dropped
+   * (`audio_buffer_full`), and if the connection then drops before the server acknowledged it,
+   * that audio is lost (`audio_lost`).
+   *
    * @param audio the audio chunk to send
    */
   sendAudio(audio: ArrayBufferLike | Buffer<ArrayBufferLike> | ArrayLike<number>): void {
@@ -119,11 +179,25 @@ export class LiveV2Session {
     // TODO check if it has a wav header.
     // If it does, check with config and remove it
 
-    const audioArray = toUint8Array(audio)
-    this.audioBuffer = concatArrayBuffer(this.audioBuffer, audioArray)
+    let audioArray = toUint8Array(audio)
+    // A view on the caller's ArrayBuffer: copy it, the caller may reuse that memory before a resend
+    // (typed arrays, Buffers and arrays are already copied by toUint8Array)
+    if (audioArray.buffer === (audio as unknown)) {
+      audioArray = audioArray.slice()
+    }
+
+    const dropped = this.resendBuffer.push(audioArray)
 
     if (this.webSocketSession?.readyState === WS_STATES.OPEN) {
       this.webSocketSession?.send(audioArray)
+    }
+
+    if (dropped && !this.resendBufferFull) {
+      this.resendBufferFull = true
+      this.emit('audio_buffer_full', {
+        maxBytes: this.resendBuffer.maxBytes,
+        droppedBytes: this.resendBuffer.droppedBytes,
+      })
     }
   }
 
@@ -252,11 +326,21 @@ export class LiveV2Session {
     }
 
     this.webSocketSession.onopen = ({ connection }) => {
-      if (this.audioBuffer?.byteLength) {
-        const MAX_CHUNK = 512 * 1024 // 512 KiB, well below the 1 MiB server frame limit
-        for (let offset = 0; offset < this.audioBuffer.byteLength; offset += MAX_CHUNK) {
-          webSocketSession.send(this.audioBuffer.subarray(offset, offset + MAX_CHUNK))
-        }
+      // Resend every unacknowledged byte held, once, in order. The server takes it as starting at
+      // the last offset it acknowledged: audio dropped from the buffer since then is lost.
+      const lostOffset = this.resendBuffer.ackedOffset
+      const lost = this.resendBuffer.realignForResend()
+      for (const frame of this.resendBuffer.frames(MAX_RESEND_FRAME_BYTES)) {
+        webSocketSession.send(frame)
+      }
+      if (lost) {
+        this.emit('audio_lost', {
+          bytes: lost,
+          offset: lostOffset,
+          totalBytes: this.resendBuffer.lostBytes,
+        })
+        // A listener may have ended the session
+        if (this.webSocketSession !== webSocketSession) return
       }
       if (this.status === 'ending') {
         webSocketSession.send(JSON.stringify({ type: 'stop_recording' }))
@@ -295,11 +379,10 @@ export class LiveV2Session {
             this.emit('error', new Error('Invalid audio_chunk acknowledgment: bad byte_range'))
             return
           }
-          // Only drop newly acknowledged bytes, never more than what is buffered
-          if (byteEnd > this.bytesSent) {
-            const slice = this.audioBuffer?.slice(byteEnd - this.bytesSent)
-            this.audioBuffer = slice?.byteLength ? slice : null
-            this.bytesSent = byteEnd
+          // Only drops newly acknowledged bytes, never more than what is buffered
+          const released = this.resendBuffer.acknowledge(byteEnd)
+          if (released && this.resendBuffer.byteLength < this.resendBuffer.maxBytes) {
+            this.resendBufferFull = false
           }
         }
       }
@@ -360,7 +443,7 @@ export class LiveV2Session {
     // Cancel pending connection
     this.abortController.abort()
 
-    this.audioBuffer = null
+    this.resendBuffer.clear()
 
     this.removeAllListeners()
     this.eventEmitter = null
@@ -375,6 +458,8 @@ export class LiveV2Session {
   on(type: 'ended', cb: (...args: EventMap['ended']) => void): void
   on(type: 'message', cb: (...args: EventMap['message']) => void): void
   on(type: 'error', cb: (...args: EventMap['error']) => void): void
+  on(type: 'audio_buffer_full', cb: (...args: EventMap['audio_buffer_full']) => void): void
+  on(type: 'audio_lost', cb: (...args: EventMap['audio_lost']) => void): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
   on(type: keyof EventMap, cb: (event: any) => void): void {
     this.eventEmitter?.on(type, cb)
@@ -387,6 +472,8 @@ export class LiveV2Session {
   once(type: 'ended', cb: (...args: EventMap['ended']) => void): void
   once(type: 'message', cb: (...args: EventMap['message']) => void): void
   once(type: 'error', cb: (...args: EventMap['error']) => void): void
+  once(type: 'audio_buffer_full', cb: (...args: EventMap['audio_buffer_full']) => void): void
+  once(type: 'audio_lost', cb: (...args: EventMap['audio_lost']) => void): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
   once(type: keyof EventMap, cb: (event: any) => void): void {
     this.eventEmitter?.once(type, cb)
@@ -399,6 +486,8 @@ export class LiveV2Session {
   off(type: 'ended', cb?: (...args: EventMap['ended']) => void): void
   off(type: 'message', cb?: (...args: EventMap['message']) => void): void
   off(type: 'error', cb?: (...args: EventMap['error']) => void): void
+  off(type: 'audio_buffer_full', cb?: (...args: EventMap['audio_buffer_full']) => void): void
+  off(type: 'audio_lost', cb?: (...args: EventMap['audio_lost']) => void): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
   off(type: keyof EventMap, cb?: (event: any) => void): void {
     this.eventEmitter?.off(type, cb)
@@ -411,6 +500,8 @@ export class LiveV2Session {
   addListener(type: 'ended', cb: (...args: EventMap['ended']) => void): void
   addListener(type: 'message', cb: (...args: EventMap['message']) => void): void
   addListener(type: 'error', cb: (...args: EventMap['error']) => void): void
+  addListener(type: 'audio_buffer_full', cb: (...args: EventMap['audio_buffer_full']) => void): void
+  addListener(type: 'audio_lost', cb: (...args: EventMap['audio_lost']) => void): void
   addListener(
     type: keyof EventMap,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
@@ -426,6 +517,11 @@ export class LiveV2Session {
   removeListener(type: 'ended', cb?: (...args: EventMap['ended']) => void): void
   removeListener(type: 'message', cb?: (...args: EventMap['message']) => void): void
   removeListener(type: 'error', cb?: (...args: EventMap['error']) => void): void
+  removeListener(
+    type: 'audio_buffer_full',
+    cb?: (...args: EventMap['audio_buffer_full']) => void
+  ): void
+  removeListener(type: 'audio_lost', cb?: (...args: EventMap['audio_lost']) => void): void
   removeListener(
     type: keyof EventMap,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
@@ -445,6 +541,8 @@ export class LiveV2Session {
   private emit(type: 'ended', ...args: EventMap['ended']): void
   private emit(type: 'message', ...args: EventMap['message']): void
   private emit(type: 'error', ...args: EventMap['error']): void
+  private emit(type: 'audio_buffer_full', ...args: EventMap['audio_buffer_full']): void
+  private emit(type: 'audio_lost', ...args: EventMap['audio_lost']): void
   private emit(
     type: keyof EventMap,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- overload, cannot avoid any
