@@ -84,6 +84,51 @@ jobs:
       - name: Run all the checks
         run: bun nx run-many -t build,test,format:check,lint:check,type:check,version:check
 
+
+  check-eu:
+    name: E2E checks against the EU API
+    runs-on: ubuntu-latest
+    env:
+      GLADIA_API_URL: https://eu.api.gladia.io
+      GLADIA_EU_OVERVIEW_URL: https://eu.api.gladia.io/gladia/overview
+    steps:
+      - name: Check connection to the EU API
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-connrefused \
+            -H "x-gladia-key: ${GLADIA_API_KEY}" "$GLADIA_EU_OVERVIEW_URL")" || {
+            echo "Cannot connect to ${GLADIA_EU_OVERVIEW_URL}." >&2
+            exit 1
+          }
+          echo "${GLADIA_EU_OVERVIEW_URL} answered HTTP ${status}"
+          if [ "$status" -ge 500 ]; then
+            echo "EU API is unhealthy (HTTP ${status})." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          lfs: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: bun install
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python deps
+        run: bun nx run-many -t sync
+
+      # --skip-nx-cache: cached results were produced against the default API URL
+      - name: Run the e2e checks against the EU API
+        run: bun nx run-many -t test -p 'e2e-*' --skip-nx-cache
+
   check-node20:
     name: Tests with Node 20
     runs-on: ubuntu-latest
