@@ -856,6 +856,22 @@ class PreRecordedV2DisplayMode(BaseDataClass):
 
 
 @dataclass(frozen=True, slots=True)
+class PreRecordedV2PiiRedaction(BaseDataClass):
+  # The audio intelligence model succeeded to get a valid output
+  success: bool
+  # The audio intelligence model returned an empty value
+  is_empty: bool
+  # Time audio intelligence model took to complete the task
+  exec_time: float
+  # `null` if `success` is `true`. Contains the error details of the failed model
+  error: PreRecordedV2AddonError | None = None
+  # Always `null`: when `success` is `true`, the redacted text is in `transcription`
+  results: str | None = None
+  # Fields not (yet) known by the SDK, readable as attributes and merged back by to_dict()
+  _unknown_fields: CatchAll = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True, slots=True)
 class PreRecordedV2Diarization(BaseDataClass):
   # The audio intelligence model succeeded to get a valid output
   success: bool
@@ -896,6 +912,9 @@ class PreRecordedV2TranscriptionResult(BaseDataClass):
   # If `display_mode` has been enabled, the output will be reordered, creating new utterances when
   # speakers overlapped
   display_mode: PreRecordedV2DisplayMode | None = None
+  # If `pii_redaction` has been enabled, whether the redaction succeeded. When `success` is
+  # `false`, `transcription` holds the text unredacted
+  pii_redaction: PreRecordedV2PiiRedaction | None = None
   # If `diarization` has been requested and an error has occurred, the result will appear here
   diarization: PreRecordedV2Diarization | None = None
   # Fields not (yet) known by the SDK, readable as attributes and merged back by to_dict()
