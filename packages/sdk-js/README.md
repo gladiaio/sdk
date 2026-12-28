@@ -132,6 +132,14 @@ liveSession.once('ended', () => {
 
 Options the SDK does not type yet are sent as they are: pass them with a cast.
 
+### Reconnects and the resume key
+
+The WebSocket URL of a live session is enough to reconnect to it. So that someone else holding this URL cannot take
+the session over, the SDK asks the server for a secret resume key and presents it when it reconnects, with nothing to
+do on your side. The key stays in memory: it is never in a URL, a log, an error or a `message` event.
+A server that does not support resume keys works as before, without this protection. Close code `4401` (a missing or
+wrong key, among others) always ends the session, whatever the WebSocket retry options.
+
 ### Gladia Enterprise options
 
 Options only the Gladia Enterprise API knows (the `apiUrl` of your deployment) are typed on

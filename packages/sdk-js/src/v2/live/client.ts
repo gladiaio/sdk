@@ -45,6 +45,7 @@ export class LiveV2Client {
       baseUrl: wsBaseUrl,
       retry: options.wsRetry,
       timeout: options.wsTimeout,
+      resumeKey: true,
     })
   }
 

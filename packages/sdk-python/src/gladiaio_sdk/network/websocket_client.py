@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import suppress
 from enum import Enum
-from typing import final
+from typing import Any, final
 
 from typing_extensions import override
 from websockets import ConnectionClosed
@@ -17,6 +17,12 @@ from websockets.sync import client as sync_ws_client
 
 from gladiaio_sdk.client_options import WebSocketRetryOptions
 from gladiaio_sdk.network.helper import build_url, matches_status
+from gladiaio_sdk.network.resume_key import (
+  WS_CLOSE_UNAUTHORIZED,
+  ResumeKeyHolder,
+  redact,
+  ws_logger,
+)
 
 
 class WS_STATES(Enum):
@@ -40,10 +46,13 @@ class AbstractWebSocketSession(ABC):
   _connection_count: int
   _connection_attempt: int
 
-  def __init__(self, url: str, retry: WebSocketRetryOptions, timeout: float) -> None:
+  def __init__(
+    self, url: str, retry: WebSocketRetryOptions, timeout: float, resume_key: bool = False
+  ) -> None:
     self._url = url
     self._retry = retry
     self._timeout = timeout
+    self._resume_key = ResumeKeyHolder() if resume_key else None
     self._ready_state = WS_STATES.CONNECTING
     self._connection_count = 0
     self._connection_attempt = 0
@@ -58,6 +67,19 @@ class AbstractWebSocketSession(ABC):
 
   @abstractmethod
   def close(self, code: int = CloseCode.NORMAL_CLOSURE, reason: str = "") -> None: ...
+
+  def _connect_options(self) -> dict[str, Any]:
+    options: dict[str, Any] = {"open_timeout": self._timeout if self._timeout > 0 else None}
+    if self._resume_key:
+      options["subprotocols"] = [self._resume_key.subprotocol()]
+      options["logger"] = ws_logger
+    return options
+
+  def _emit_message(self, msg: str | bytes) -> None:
+    if self._resume_key and self._resume_key.capture(msg):
+      return
+    if self.onmessage:
+      self.onmessage({"data": msg})
 
   def _begin_connect(self, is_retry: bool) -> None:
     if not is_retry:
@@ -87,7 +109,9 @@ class AbstractWebSocketSession(ABC):
     return self._retry.max_connections > 0 and self._connection_count >= self._retry.max_connections
 
   def _is_close_retryable(self, close_code: int) -> bool:
-    return matches_status(close_code, self._retry.close_codes)
+    return close_code != WS_CLOSE_UNAUTHORIZED and matches_status(
+      close_code, self._retry.close_codes
+    )
 
   def _handle_error(self, err: Exception | None) -> bool:
     if self._ready_state != WS_STATES.CONNECTING:
@@ -99,7 +123,7 @@ class AbstractWebSocketSession(ABC):
     )
     if no_retry:
       if self.onerror:
-        self.onerror(Exception("WebSocket connection error" if err is None else str(err)))
+        self.onerror(Exception("WebSocket connection error" if err is None else redact(str(err))))
       close_code = CloseCode.ABNORMAL_CLOSURE
       close_reason = "WebSocket connection error"
       if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
@@ -115,6 +139,9 @@ class AbstractWebSocketSession(ABC):
       self._ready_state = WS_STATES.CLOSED
       if self.onclose:
         self.onclose({"code": code, "reason": reason})
+
+    if self._resume_key:
+      self._resume_key.clear()
 
     # Drop handlers to avoid leaks
     self.onconnecting = None
@@ -135,8 +162,10 @@ class AsyncWebSocketSession(AbstractWebSocketSession):
   _connection_timeout_handle: asyncio.TimerHandle | None = None
   _task: asyncio.Task[None]
 
-  def __init__(self, url: str, retry: WebSocketRetryOptions, timeout: float) -> None:
-    super().__init__(url, retry, timeout)
+  def __init__(
+    self, url: str, retry: WebSocketRetryOptions, timeout: float, resume_key: bool = False
+  ) -> None:
+    super().__init__(url, retry, timeout, resume_key)
     # Create task on the current event loop; if none is running, this schedules
     # the coroutine for when the loop starts (avoids RuntimeError in sync contexts/tests).
     loop = asyncio.get_event_loop()
@@ -173,9 +202,7 @@ class AsyncWebSocketSession(AbstractWebSocketSession):
         await self._connect(True)
 
     try:
-      ws = await async_ws_client.connect(
-        self._url, open_timeout=self._timeout if self._timeout > 0 else None
-      )
+      ws = await async_ws_client.connect(self._url, **self._connect_options())
     except Exception as e:
       await on_error(e)
       return
@@ -191,8 +218,7 @@ class AsyncWebSocketSession(AbstractWebSocketSession):
       try:
         while True:
           msg = await ws.recv()
-          if self.onmessage:
-            self.onmessage({"data": msg})
+          self._emit_message(msg)
       except Exception:
         pass
 
@@ -226,9 +252,7 @@ class AsyncWebSocketSession(AbstractWebSocketSession):
       self._on_ws_close(close_code, close_reason)
       return
 
-    if (
-      self._retry.max_connections > 0 and self._connection_count >= self._retry.max_connections
-    ) or not matches_status(close_code, self._retry.close_codes):
+    if self._is_max_connections_reached() or not self._is_close_retryable(close_code):
       self.close(
         close_code,
         close_reason,
@@ -245,8 +269,10 @@ class WebSocketSession(AbstractWebSocketSession):
   _stop: threading.Event
   _send_lock: threading.Lock
 
-  def __init__(self, url: str, retry: WebSocketRetryOptions, timeout: float) -> None:
-    super().__init__(url, retry, timeout)
+  def __init__(
+    self, url: str, retry: WebSocketRetryOptions, timeout: float, resume_key: bool = False
+  ) -> None:
+    super().__init__(url, retry, timeout, resume_key)
     self._stop = threading.Event()
     self._send_lock = threading.Lock()
 
@@ -291,9 +317,7 @@ class WebSocketSession(AbstractWebSocketSession):
         self._connect(True)
 
     try:
-      ws = sync_ws_client.connect(
-        self._url, open_timeout=self._timeout if self._timeout > 0 else None
-      )
+      ws = sync_ws_client.connect(self._url, **self._connect_options())
     except Exception as e:
       on_error(e)
       return
@@ -310,8 +334,7 @@ class WebSocketSession(AbstractWebSocketSession):
     try:
       while not self._stop.is_set():
         msg = ws.recv()
-        if self.onmessage:
-          self.onmessage({"data": msg})
+        self._emit_message(msg)
     except ConnectionClosed as e:
       if e.rcvd:
         close_code = e.rcvd.code
@@ -326,9 +349,7 @@ class WebSocketSession(AbstractWebSocketSession):
       self._on_ws_close(close_code, close_reason)
       return
 
-    if (
-      self._retry.max_connections > 0 and self._connection_count >= self._retry.max_connections
-    ) or not matches_status(close_code, self._retry.close_codes):
+    if self._is_max_connections_reached() or not self._is_close_retryable(close_code):
       self.close(
         close_code,
         close_reason,
@@ -341,13 +362,25 @@ class WebSocketSession(AbstractWebSocketSession):
 
 @final
 class WebSocketClient:
-  def __init__(self, base_url: str, retry: WebSocketRetryOptions, timeout: float) -> None:
+  def __init__(
+    self,
+    base_url: str,
+    retry: WebSocketRetryOptions,
+    timeout: float,
+    resume_key: bool = False,
+  ) -> None:
     self._base_url = base_url
     self._retry = retry
     self._timeout = timeout
+    # Ask the server for a resume key and reconnect with it (see resume_key.py)
+    self._resume_key = resume_key
 
   def create_session(self, url: str) -> WebSocketSession:
-    return WebSocketSession(build_url(self._base_url, url), self._retry, self._timeout)
+    return WebSocketSession(
+      build_url(self._base_url, url), self._retry, self._timeout, self._resume_key
+    )
 
   def create_async_session(self, url: str) -> AsyncWebSocketSession:
-    return AsyncWebSocketSession(build_url(self._base_url, url), self._retry, self._timeout)
+    return AsyncWebSocketSession(
+      build_url(self._base_url, url), self._retry, self._timeout, self._resume_key
+    )

@@ -66,7 +66,7 @@ function getNativeWebSocket() {
   }
 }
 
-export async function newWebSocket(url: string | URL): Promise<IsoWS> {
+export async function newWebSocket(url: string | URL, subprotocol?: string): Promise<IsoWS> {
   let WS: any
   try {
     WS = getNativeWebSocket() ?? (await import('ws')).WebSocket
@@ -78,5 +78,5 @@ export async function newWebSocket(url: string | URL): Promise<IsoWS> {
       'WebSocket is not supported in this environment and the `ws` package is not installed'
     )
   }
-  return new WS(url)
+  return subprotocol === undefined ? new WS(url) : new WS(url, subprotocol)
 }
