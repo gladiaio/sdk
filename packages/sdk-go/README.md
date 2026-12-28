@@ -122,6 +122,7 @@ _ = session.WaitEnded(ctx)
 - `SendAudio` is safe to call from any goroutine. Audio is buffered until the server acknowledges it and replayed in order after a reconnection.
 - `WaitUntilConnected(ctx)` blocks until the WebSocket is open; audio sent before that is buffered.
 - `EndSession()` closes the session immediately, without final results.
+- Reconnections are protected by a secret resume key when the server supports it, so the session URL alone does not let someone else take the session over. There is nothing to do on your side. The key stays in memory and is never logged or passed to `OnMessage`. Close code `4401` (a missing or wrong key, among others) always ends the session.
 - `ConnectSession` attaches to a session created elsewhere (for example on your backend).
 - Job management: `Get`, `List`, `GetFile`, `Delete`.
 

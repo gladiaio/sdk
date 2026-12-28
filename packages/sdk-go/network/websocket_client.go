@@ -19,6 +19,7 @@ type WebSocketClient struct {
 	retry   clientoptions.WebSocketRetryOptions
 	timeout time.Duration
 	headers http.Header
+	resume  bool
 }
 
 // WebSocketClientConfig configures WebSocketClient.
@@ -27,6 +28,8 @@ type WebSocketClientConfig struct {
 	Headers map[string]string
 	Retry   clientoptions.WebSocketRetryOptions
 	Timeout time.Duration
+	// ResumeKey asks the server for a resume key and reconnects with it.
+	ResumeKey bool
 }
 
 // Format implements fmt.Formatter so that printing or logging the config never
@@ -57,6 +60,7 @@ func NewWebSocketClient(cfg WebSocketClientConfig) (*WebSocketClient, error) {
 		retry:   wsRetryFrom(cfg.Retry),
 		timeout: cfg.Timeout,
 		headers: h,
+		resume:  cfg.ResumeKey,
 	}, nil
 }
 
@@ -66,6 +70,8 @@ type WebSocketSession struct {
 	retry   clientoptions.WebSocketRetryOptions
 	timeout time.Duration
 	headers http.Header
+	// resumeKey is nil when the client did not ask for resume keys.
+	resumeKey *resumeKeyHolder
 
 	mu                sync.Mutex
 	readyState        ReadyState
@@ -103,6 +109,9 @@ func (c *WebSocketClient) CreateSession(pathOrURL string) (*WebSocketSession, er
 		headers:    c.headers.Clone(),
 		readyState: WSClosed,
 		stop:       make(chan struct{}),
+	}
+	if c.resume {
+		s.resumeKey = &resumeKeyHolder{}
 	}
 	return s, nil
 }
@@ -203,9 +212,11 @@ func (s *WebSocketSession) connectLoop(isRetry bool) {
 		defer cancel()
 	}
 
-	conn, _, err := websocket.Dial(ctx, s.url, &websocket.DialOptions{
-		HTTPHeader: s.headers,
-	})
+	opts := &websocket.DialOptions{HTTPHeader: s.headers}
+	if s.resumeKey != nil {
+		opts.Subprotocols = s.resumeKey.subprotocols()
+	}
+	conn, _, err := websocket.Dial(ctx, s.url, opts)
 	if err != nil {
 		if s.shouldRetryAfterError(err) {
 			time.Sleep(s.retry.Delay(attempt))
@@ -251,7 +262,7 @@ func (s *WebSocketSession) connectLoop(isRetry bool) {
 		s.finishClose(closeCode, closeReason)
 		return
 	}
-	if wsMaxConnectionsReached(s.retry, connCount) || !matchesCloseCode(closeCode, s.retry.CloseCodes) {
+	if wsMaxConnectionsReached(s.retry, connCount) || closeCode == wsCloseUnauthorized || !matchesCloseCode(closeCode, s.retry.CloseCodes) {
 		s.finishClose(closeCode, closeReason)
 		return
 	}
@@ -278,6 +289,9 @@ func (s *WebSocketSession) readLoop(conn *websocket.Conn) (int, string) {
 				code = 1006
 			}
 			return code, err.Error()
+		}
+		if s.resumeKey != nil && s.resumeKey.capture(data) {
+			continue
 		}
 		if s.OnMessage != nil {
 			s.OnMessage(data)
@@ -315,6 +329,9 @@ func (s *WebSocketSession) finishClose(code int, reason string) {
 	s.mu.Unlock()
 	if onClose != nil {
 		onClose(code, reason)
+	}
+	if s.resumeKey != nil {
+		s.resumeKey.clear()
 	}
 	s.OnConnecting = nil
 	s.OnOpen = nil

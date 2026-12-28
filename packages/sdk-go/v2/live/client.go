@@ -51,6 +51,8 @@ func NewClient(opts clientoptions.GladiaClientOptions) (*Client, error) {
 		BaseURL: wsBase,
 		Retry:   opts.WSRetry,
 		Timeout: opts.WSTimeout,
+		// The session URL alone must not let someone else take the session over.
+		ResumeKey: true,
 	})
 	if err != nil {
 		return nil, err
