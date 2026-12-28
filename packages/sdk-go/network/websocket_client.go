@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gladiaio/sdk/packages/sdk-go/clientoptions"
+	"github.com/gladiaio/sdk/packages/sdk-go/internal/redact"
 )
 
 // WebSocketClient dials live session streams (JS: WebSocketClient).
@@ -26,6 +27,20 @@ type WebSocketClientConfig struct {
 	Headers map[string]string
 	Retry   clientoptions.WebSocketRetryOptions
 	Timeout time.Duration
+}
+
+// Format implements fmt.Formatter so that printing or logging the config never
+// reveals credential headers.
+func (c WebSocketClientConfig) Format(f fmt.State, verb rune) {
+	type plain WebSocketClientConfig // drops Format, which would recurse
+	c.Headers = redact.Headers(c.Headers)
+	fmt.Fprintf(f, fmt.FormatString(f, verb), plain(c))
+}
+
+// Format implements fmt.Formatter so that printing or logging the client never
+// reveals credential headers.
+func (c WebSocketClient) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "network.WebSocketClient{BaseURL: %q}", c.baseURL)
 }
 
 // NewWebSocketClient constructs a WebSocket client.
@@ -67,6 +82,12 @@ type WebSocketSession struct {
 	OnMessage    func(data []byte)
 	OnError      func(err error)
 	OnClose      func(code int, reason string)
+}
+
+// Format implements fmt.Formatter. The session URL embeds an auth token, so
+// neither it nor the headers are printed.
+func (s *WebSocketSession) Format(f fmt.State, _ rune) {
+	fmt.Fprint(f, "network.WebSocketSession{}")
 }
 
 // CreateSession resolves url against baseURL. Call Start after registering callbacks (OnOpen, etc.).

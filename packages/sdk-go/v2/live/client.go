@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -18,6 +19,12 @@ type Client struct {
 	opts   clientoptions.GladiaClientOptions
 	core   v2.JobCore
 	apiURL string
+}
+
+// Format implements fmt.Formatter so that printing or logging the client never
+// reveals the API key.
+func (c Client) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "live.Client{APIURL: %q}", c.opts.APIURL)
 }
 
 // NewClient constructs a live client from resolved options.

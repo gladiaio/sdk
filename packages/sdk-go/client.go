@@ -1,6 +1,7 @@
 package gladia
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gladiaio/sdk/packages/sdk-go/clientoptions"
@@ -17,6 +18,12 @@ type ClientOptions = clientoptions.GladiaClientOptions
 // Client is the SDK entrypoint.
 type Client struct {
 	options clientoptions.GladiaClientOptions
+}
+
+// Format implements fmt.Formatter so that printing or logging the client never
+// reveals the API key.
+func (c Client) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "gladia.Client{APIURL: %q}", c.options.APIURL)
 }
 
 // NewClient builds a client with defaults merged with opts.

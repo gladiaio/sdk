@@ -23,6 +23,12 @@ type Client struct {
 	core Core
 }
 
+// Format implements fmt.Formatter so that printing or logging the client never
+// reveals the API key.
+func (c Client) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "prerecorded.Client{APIURL: %q}", c.opts.APIURL)
+}
+
 // NewClient constructs a pre-recorded client from resolved GladiaClientOptions.
 func NewClient(opts clientoptions.GladiaClientOptions) (*Client, error) {
 	base, err := clientoptions.HTTPBaseURL(opts.APIURL)

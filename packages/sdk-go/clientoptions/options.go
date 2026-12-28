@@ -1,10 +1,13 @@
 package clientoptions
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gladiaio/sdk/packages/sdk-go/internal/redact"
 )
 
 // Region is used for live session creation (POST /v2/live) only.
@@ -73,6 +76,15 @@ type GladiaClientOptions struct {
 	LiveTimeouts        LiveV2Timeouts
 	WSRetry             WebSocketRetryOptions
 	WSTimeout           time.Duration
+}
+
+// Format implements fmt.Formatter so that printing or logging the options, with
+// any verb, never reveals the API key or credential headers.
+func (o GladiaClientOptions) Format(f fmt.State, verb rune) {
+	type plain GladiaClientOptions // drops Format, which would recurse
+	o.APIKey = redact.Secret(o.APIKey)
+	o.HTTPHeaders = redact.Headers(o.HTTPHeaders)
+	fmt.Fprintf(f, fmt.FormatString(f, verb), plain(o))
 }
 
 func defaultHTTPDelay(attempt int) time.Duration {

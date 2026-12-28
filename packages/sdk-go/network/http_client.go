@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/gladiaio/sdk/packages/sdk-go/internal/redact"
 )
 
 // HTTPRetryConfig is the resolved HTTP retry policy for a client instance.
@@ -44,6 +46,20 @@ type HTTPClientConfig struct {
 	QueryParams map[string]string
 	Retry       HTTPRetryConfig
 	Timeout     time.Duration
+}
+
+// Format implements fmt.Formatter so that printing or logging the config never
+// reveals credential headers.
+func (c HTTPClientConfig) Format(f fmt.State, verb rune) {
+	type plain HTTPClientConfig // drops Format, which would recurse
+	c.Headers = redact.Headers(c.Headers)
+	fmt.Fprintf(f, fmt.FormatString(f, verb), plain(c))
+}
+
+// Format implements fmt.Formatter so that printing or logging the client never
+// reveals credential headers.
+func (c HTTPClient) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "network.HTTPClient{BaseURL: %q}", c.baseURL)
 }
 
 // NewHTTPClient creates an HTTPClient with manual redirect handling and credential stripping.
@@ -228,12 +244,6 @@ func (c *HTTPClient) do(ctx context.Context, method, path string, opts ...Reques
 
 const maxRedirects = 20
 
-var crossOriginSensitive = map[string]struct{}{
-	"x-gladia-key":  {},
-	"authorization": {},
-	"cookie":        {},
-}
-
 func (c *HTTPClient) followRedirects(req *http.Request) (*http.Response, error) {
 	current := req
 	for redirects := 0; redirects <= maxRedirects; redirects++ {
@@ -303,7 +313,7 @@ func newHTTPError(method, rawURL string, res *http.Response) *HTTPError {
 		Status:         res.StatusCode,
 		URL:            rawURL,
 		Message:        fmt.Sprint(msg),
-		ResponseHeader: res.Header.Clone(),
+		ResponseHeader: stripSensitive(res.Header),
 	}
 	if id := res.Header.Get("x-aipi-call-id"); id != "" {
 		err.ID = id
@@ -331,7 +341,7 @@ func isRedirect(code int) bool {
 func stripSensitive(h http.Header) http.Header {
 	out := h.Clone()
 	for name := range out {
-		if _, ok := crossOriginSensitive[strings.ToLower(name)]; ok {
+		if redact.IsSensitiveHeader(name) {
 			out.Del(name)
 		}
 	}

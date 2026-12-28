@@ -9,14 +9,16 @@ import (
 
 // HTTPError is returned for non-2xx HTTP responses.
 type HTTPError struct {
-	Method         string
-	Status         int
-	URL            string
-	Message        string
-	ID             string
-	RequestID      string
-	ResponseBody   any
-	ResponseHeader http.Header
+	Method    string
+	Status    int
+	URL       string
+	Message   string
+	ID        string
+	RequestID string
+	// ResponseBody is kept for inspection but left out of JSON dumps of the error.
+	ResponseBody any `json:"-"`
+	// ResponseHeader has credential headers removed and is left out of JSON dumps.
+	ResponseHeader http.Header `json:"-"`
 }
 
 func (e *HTTPError) Error() string {
