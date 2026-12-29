@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 
 from gladiaio_sdk.client import GladiaClient
@@ -126,3 +130,22 @@ def test_async_live_v2_accepts_prebuilt_options(patched_async_live_v2_client):
   assert provided.http_headers == {"x-gladia-version": "provided"}
 
   assert len(patched_async_live_v2_client) == 1
+
+
+@pytest.mark.parametrize(
+  ("env_url", "expected"),
+  [(None, "https://eu.api.gladia.io"), ("https://api.gladia.io", "https://api.gladia.io")],
+)
+def test_default_api_url_is_gladia_connect(env_url: str | None, expected: str):
+  # The default is read from the environment at import time, hence the fresh interpreter
+  env = {k: v for k, v in os.environ.items() if k != "GLADIA_API_URL"}
+  if env_url:
+    env["GLADIA_API_URL"] = env_url
+  code = (
+    "from gladiaio_sdk import GladiaClient as C; c = C(api_key='key');"
+    "print(c.prerecorded()._http_client._base_url, c.live()._http_client._base_url)"
+  )
+  out = subprocess.run(
+    [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+  )
+  assert out.stdout.split() == [expected, expected]

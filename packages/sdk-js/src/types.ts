@@ -109,10 +109,10 @@ export type QueryParams = Record<string, string>
 export type GladiaClientOptions = {
   /**
    * Your Gladia API key.
-   * You can obtain one by going to https://app.gladia.io.
+   * You can obtain one by going to https://eu.app.gladia.io/gladia/api-keys.
    *
    * If you are using this client from a browser or in public code, you can omit it and give a different baseUrl pointing to a server you control.
-   * The server will have to act as a proxy to https://api.gladia.io and only add the header "x-gladia-key" with your API key.
+   * The server will have to act as a proxy to https://eu.api.gladia.io and only add the header "x-gladia-key" with your API key.
    *
    * If not provided, the client will use the API key from the environment variable GLADIA_API_KEY.
    */
@@ -123,7 +123,7 @@ export type GladiaClientOptions = {
    *
    * You can modify it to proxy the requests.
    *
-   * If not provided, the client will take the environment variable GLADIA_API_URL and, if not provided either, it will default to https://api.gladia.io.
+   * If not provided, the client will take the environment variable GLADIA_API_URL and, if not provided either, it will default to https://eu.api.gladia.io (Gladia Connect, EU).
    */
   apiUrl?: string
 
