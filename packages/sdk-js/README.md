@@ -26,6 +26,13 @@ Provide an API key with **`apiKey`** or the **`GLADIA_API_KEY`** environment var
 
 You can also set **`GLADIA_API_URL`**. For live sessions, **`GLADIA_REGION`** (`eu-west` / `us-west`) is passed only on session creation (`POST /v2/live`).
 
+### API host
+
+The SDK calls Gladia Connect in the EU, `https://eu.api.gladia.io`, by default. Use an API key from [eu.app.gladia.io](https://eu.app.gladia.io/gladia/api-keys). For another host, set **`apiUrl`** or **`GLADIA_API_URL`**:
+
+- US workspace: `https://us.api.gladia.io`
+- Gladia Classic key not migrated yet: `https://api.gladia.io`
+
 ### Node.js / Browser (ESM)
 
 ```typescript

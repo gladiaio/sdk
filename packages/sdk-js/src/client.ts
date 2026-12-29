@@ -45,7 +45,7 @@ const gladiaVersion = `SdkJavascript/${SDK_VERSION}`
 
 const defaultOptions: InternalGladiaClientOptions = {
   apiKey: getEnv('GLADIA_API_KEY'),
-  apiUrl: getEnv('GLADIA_API_URL', 'https://api.gladia.io'),
+  apiUrl: getEnv('GLADIA_API_URL', 'https://eu.api.gladia.io'),
   region: getEnv<Required<GladiaClientOptions>['region']>('GLADIA_REGION'),
   httpHeaders: {
     'x-gladia-version': gladiaVersion,

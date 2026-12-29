@@ -110,7 +110,7 @@ class GladiaClientOptions:
 
   # repr=False so accidental logging / repr(client.options) does not leak the key.
   api_key: str | None = field(default=os.environ.get("GLADIA_API_KEY"), repr=False)
-  api_url: str = os.environ.get("GLADIA_API_URL", "https://api.gladia.io")
+  api_url: str = os.environ.get("GLADIA_API_URL", "https://eu.api.gladia.io")
   # Only applied to live session creation (POST /v2/live). Other routes ignore it.
   region: Region | None = cast(Region | None, os.environ.get("GLADIA_REGION"))
   http_headers: dict[str, str] = field(default_factory=dict)

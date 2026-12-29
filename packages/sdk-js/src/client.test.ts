@@ -37,6 +37,21 @@ describe('GladiaClient', () => {
     expect(httpHeaders['x-gladia-version']).toBe(`MyApp/1.2.3 SdkJavascript/${SDK_VERSION}`)
   })
 
+  it('calls Gladia Connect (EU) by default', async () => {
+    vi.stubEnv('GLADIA_API_URL', undefined)
+    vi.resetModules()
+    const { GladiaClient: FreshClient } = await import('./client.js')
+    const fetchMock = vi.fn(async (_url: URL) => Response.json({ items: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await new FreshClient({ apiKey: 'key' }).preRecorded().list()
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://eu.api.gladia.io/v2/pre-recorded')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('injects x-gladia-key when apiKey is set', () => {
     const gladiaClient = new GladiaClient({ apiKey: 'key-123' })
     gladiaClient.liveV2()
