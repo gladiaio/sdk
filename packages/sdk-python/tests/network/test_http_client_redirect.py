@@ -171,7 +171,7 @@ def test_prerecorded_get_file_does_not_forward_x_gladia_key_on_cross_origin_redi
     http_retry=_no_retry(),
     http_timeout=5.0,
   )
-  content = gladia.prerecorded().get_file("job-id")
+  content = gladia.prerecorded().get_file("00000000-0000-4000-8000-000000000000")
   assert content == b"file-bytes"
 
   assert len(redirect_pair.captured) == 1
@@ -187,7 +187,7 @@ def test_live_get_file_does_not_forward_x_gladia_key_on_cross_origin_redirect(
     http_retry=_no_retry(),
     http_timeout=5.0,
   )
-  content = gladia.live().get_file("job-id")
+  content = gladia.live().get_file("00000000-0000-4000-8000-000000000000")
   assert content == b"file-bytes"
 
   assert len(redirect_pair.captured) == 1

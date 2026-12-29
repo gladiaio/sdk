@@ -103,7 +103,7 @@ describe('HttpClient cross-origin redirect credentials', () => {
       prerecordedTimeouts: { getFile: 5_000 },
     })
 
-    const bytes = await gladia.preRecorded().getFile('job-id')
+    const bytes = await gladia.preRecorded().getFile('00000000-0000-4000-8000-000000000000')
     expect(Buffer.from(bytes).toString()).toBe('file-bytes')
 
     expect(captured).toHaveLength(1)
@@ -121,7 +121,7 @@ describe('HttpClient cross-origin redirect credentials', () => {
       liveTimeouts: { getFile: 5_000 },
     })
 
-    const bytes = await gladia.live().getFile('job-id')
+    const bytes = await gladia.live().getFile('00000000-0000-4000-8000-000000000000')
     expect(Buffer.from(bytes).toString()).toBe('file-bytes')
 
     expect(captured).toHaveLength(1)

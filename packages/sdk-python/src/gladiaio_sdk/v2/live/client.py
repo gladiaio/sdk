@@ -41,6 +41,7 @@ class LiveV2Client:
       base_url=base_ws_url.geturl(),
       retry=options.ws_retry,
       timeout=options.ws_timeout,
+      resume_key=True,
     )
 
     self._options = options

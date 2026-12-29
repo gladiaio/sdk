@@ -3,6 +3,7 @@ import type { InternalGladiaClientOptions } from '../../internal_types.js'
 import { HttpClient } from '../../network/httpClient.js'
 import type { QueryParams } from '../../types.js'
 import { buildListUrl } from '../build-list-url.js'
+import { buildJobUrl } from '../job-id.js'
 import type {
   PreRecordedV2AudioUploadResponse,
   PreRecordedV2InitTranscriptionRequest,
@@ -131,7 +132,7 @@ export class PreRecordedV2Client {
    * @returns The full job response including status and result if done.
    */
   async get(jobId: string): Promise<PreRecordedV2Response> {
-    return this.httpClient.get<PreRecordedV2Response>(`/v2/pre-recorded/${jobId}`, {
+    return this.httpClient.get<PreRecordedV2Response>(buildJobUrl('/v2/pre-recorded', jobId), {
       requestTimeout: this.prerecordedTimeouts.get,
     })
   }
@@ -161,10 +162,13 @@ export class PreRecordedV2Client {
    * @throws When the server responds with an error HTTP status (e.g. 404).
    */
   async delete(jobId: string): Promise<boolean> {
-    const response = await this.httpClient.delete<Response>(`/v2/pre-recorded/${jobId}`, {
-      rawResponse: true,
-      requestTimeout: this.prerecordedTimeouts.delete,
-    })
+    const response = await this.httpClient.delete<Response>(
+      buildJobUrl('/v2/pre-recorded', jobId),
+      {
+        rawResponse: true,
+        requestTimeout: this.prerecordedTimeouts.delete,
+      }
+    )
     return response.status === 202
   }
 
@@ -175,9 +179,12 @@ export class PreRecordedV2Client {
    * @returns The raw audio file as an `ArrayBuffer`.
    */
   async getFile(jobId: string): Promise<ArrayBuffer> {
-    const response = await this.httpClient.get<Response>(`/v2/pre-recorded/${jobId}/file`, {
-      requestTimeout: this.prerecordedTimeouts.getFile,
-    })
+    const response = await this.httpClient.get<Response>(
+      buildJobUrl('/v2/pre-recorded', jobId, 'file'),
+      {
+        requestTimeout: this.prerecordedTimeouts.getFile,
+      }
+    )
     return response.arrayBuffer()
   }
 

@@ -1,6 +1,7 @@
 import { buildUrl, sleep } from '../helpers.js'
 import type { WebSocketRetryOptions } from '../types.js'
 import { newWebSocket, WS_STATES, type IsoWS } from './iso-ws.js'
+import { ResumeKeyHolder, WS_CLOSE_UNAUTHORIZED } from './resumeKey.js'
 
 export { WS_STATES } from './iso-ws.js'
 
@@ -8,6 +9,8 @@ export type WebSocketClientOptions = {
   baseUrl: string | URL
   retry: Required<WebSocketRetryOptions>
   timeout: number
+  /** Ask the server for a resume key and reconnect with it (see resumeKey.ts). Default is false. */
+  resumeKey?: boolean
 }
 
 function matchesCloseCode(code: number, list: (number | [number, number])[]): boolean {
@@ -66,11 +69,13 @@ export class WebSocketClient {
   private readonly baseUrl: string | URL
   private readonly retry: Required<WebSocketRetryOptions>
   private readonly timeout: number
+  private readonly resumeKey: boolean
 
   constructor(options: WebSocketClientOptions) {
     this.baseUrl = options.baseUrl
     this.retry = options.retry
     this.timeout = options.timeout
+    this.resumeKey = options.resumeKey ?? false
 
     // Ensure maxAttemptsPerConnection, maxDelay, maxConnections and timeout are non-negative integers
     this.retry.maxAttemptsPerConnection = Math.max(
@@ -86,6 +91,7 @@ export class WebSocketClient {
       retry: this.retry,
       timeout: this.timeout,
       url: buildUrl(this.baseUrl, url),
+      resumeKey: this.resumeKey,
     })
   }
 }
@@ -102,7 +108,10 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
   private readonly retry: Required<WebSocketRetryOptions>
   private readonly timeout: number
 
-  private ws: IsoWS | null = null
+  // True private fields: the underlying WebSocket exposes the subprotocol it offered, so the resume
+  // key, and must not show up when the session is logged or serialized.
+  #ws: IsoWS | null = null
+  #resumeKey: ResumeKeyHolder | null
   private connectionCount = 0
   private connectionAttempt = 0
   private connectionTimeoutId: ReturnType<typeof setTimeout> | undefined
@@ -112,15 +121,18 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
     retry,
     timeout,
     url,
+    resumeKey = false,
   }: {
     retry: Required<WebSocketRetryOptions>
     timeout: number
     url: string | URL
+    resumeKey?: boolean
   }) {
     this._url = url.toString()
 
     this.retry = retry
     this.timeout = timeout
+    this.#resumeKey = resumeKey ? new ResumeKeyHolder() : null
 
     this.connect().catch(() => {
       // errors are emitted via event handlers; no throw
@@ -137,10 +149,10 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
 
   send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
     if (this.readyState === WS_STATES.OPEN) {
-      if (!this.ws) {
+      if (!this.#ws) {
         throw new Error('readyState is open but ws is not initialized')
       }
-      this.ws.send(data)
+      this.#ws.send(data)
     } else {
       throw new Error('WebSocket is not open')
     }
@@ -155,8 +167,8 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
     this._readyState = WS_STATES.CLOSING
     this.pendingClose = { code, reason }
 
-    if (this.ws?.readyState === WS_STATES.OPEN) {
-      safeWsClose(this.ws, code)
+    if (this.#ws?.readyState === WS_STATES.OPEN) {
+      safeWsClose(this.#ws, code)
     } /* if (this.readyState === WS_STATES.CONNECTING) */ else {
       this.onWsClose(code, reason)
     }
@@ -176,8 +188,9 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
     this.onerror = null
     this.onmessage = null
 
-    removeWsListeners(this.ws)
-    this.ws = null
+    removeWsListeners(this.#ws)
+    this.#ws = null
+    this.#resumeKey?.clear()
     this.pendingClose = null
   }
 
@@ -198,13 +211,27 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
       }, this.timeout)
     }
 
+    await this.openWebSocket(this.#resumeKey?.subprotocol())
+  }
+
+  private async openWebSocket(subprotocol?: string, isFallback = false): Promise<void> {
     const onError = async (ws: IsoWS | null, err?: Error) => {
-      this.clearConnectionTimeout()
       removeWsListeners(ws)
 
       if (this.readyState !== WS_STATES.CONNECTING) {
+        this.clearConnectionTimeout()
         return
       }
+
+      if (subprotocol !== undefined && !this.#resumeKey?.hasKey) {
+        // Browsers and Node fail the handshake when the server does not know the subprotocol, and
+        // nothing portable tells it from a network error: try without it, within the same attempt.
+        // Never with a key: the server refuses for good a connection that does not present it.
+        this.openWebSocket(undefined, true)
+        return
+      }
+
+      this.clearConnectionTimeout()
 
       const noRetry =
         this.retry.maxAttemptsPerConnection > 0 &&
@@ -223,7 +250,7 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
 
     let ws: IsoWS
     try {
-      ws = await newWebSocket(this.url)
+      ws = await newWebSocket(this.url, subprotocol)
     } catch (err) {
       onError(null, err instanceof Error ? err : new Error(String(err)))
       return
@@ -245,18 +272,25 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
         return
       }
 
+      if (isFallback) {
+        this.#resumeKey?.markUnsupported()
+      }
+
       ws.onmessage = (event) => {
+        if (this.#resumeKey?.capture(event.data)) {
+          return
+        }
         this.onmessage?.(event)
       }
       ws.onclose = (event) => {
         removeWsListeners(ws)
 
-        if (this.ws !== ws) {
+        if (this.#ws !== ws) {
           // Should not be possible ?
           return
         }
 
-        this.ws = null
+        this.#ws = null
 
         if (this.readyState === WS_STATES.CLOSING) {
           const pending = this.pendingClose
@@ -266,6 +300,7 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
 
         if (
           (this.retry.maxConnections > 0 && this.connectionCount >= this.retry.maxConnections) ||
+          event.code === WS_CLOSE_UNAUTHORIZED ||
           !matchesCloseCode(event.code, this.retry.closeCodes)
         ) {
           this.close(event.code, event.reason || '')
@@ -275,7 +310,7 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
         this.connect()
       }
 
-      this.ws = ws
+      this.#ws = ws
       this._readyState = WS_STATES.OPEN
       this.onopen?.({ connection: this.connectionCount, attempt: this.connectionAttempt })
     }
