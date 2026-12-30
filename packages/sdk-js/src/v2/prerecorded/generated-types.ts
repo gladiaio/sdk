@@ -700,6 +700,19 @@ export interface PreRecordedV2DisplayMode {
   results: Array<string> | null
 }
 
+export interface PreRecordedV2PiiRedaction {
+  /** The audio intelligence model succeeded to get a valid output */
+  success: boolean
+  /** The audio intelligence model returned an empty value */
+  is_empty: boolean
+  /** Time audio intelligence model took to complete the task */
+  exec_time: number
+  /** `null` if `success` is `true`. Contains the error details of the failed model */
+  error: PreRecordedV2AddonError | null
+  /** Always `null`: when `success` is `true`, the redacted text is in `transcription` */
+  results: string | null
+}
+
 export interface PreRecordedV2Diarization {
   /** The audio intelligence model succeeded to get a valid output */
   success: boolean
@@ -734,6 +747,8 @@ export interface PreRecordedV2TranscriptionResult {
   sentences?: PreRecordedV2Sentences
   /** If `display_mode` has been enabled, the output will be reordered, creating new utterances when speakers overlapped */
   display_mode?: PreRecordedV2DisplayMode
+  /** If `pii_redaction` has been enabled, whether the redaction succeeded. When `success` is `false`, `transcription` holds the text unredacted */
+  pii_redaction?: PreRecordedV2PiiRedaction
   /** If `diarization` has been requested and an error has occurred, the result will appear here */
   diarization?: PreRecordedV2Diarization
 }
