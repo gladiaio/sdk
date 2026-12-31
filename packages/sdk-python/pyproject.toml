@@ -19,7 +19,9 @@ dev = [
   "ruff>=0.8.2",
   "pygments>=2.20.0",
   "pytest>=9.0.3",
-  "pytest-sugar>=1.0.0"
+  "pytest-sugar>=1.0.0",
+  "pyright==1.1.414",
+  "pysentry-rs==0.5.1"
 ]
 
 [build-system]

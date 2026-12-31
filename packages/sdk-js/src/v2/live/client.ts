@@ -46,6 +46,7 @@ export class LiveV2Client {
       retry: options.wsRetry,
       timeout: options.wsTimeout,
       resumeKey: true,
+      trustedHosts: options.wsTrustedHosts,
     })
   }
 

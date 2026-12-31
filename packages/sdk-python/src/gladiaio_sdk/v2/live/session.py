@@ -6,9 +6,8 @@ import contextlib
 import json
 import threading
 import time
+import uuid
 from typing import Any, final
-
-from pyee import EventEmitter
 
 from gladiaio_sdk.client_options import Region
 from gladiaio_sdk.v2.live.types import (
@@ -25,6 +24,7 @@ from ...network import (
   WebSocketSession,
 )
 from ._helpers import (
+  LiveEventEmitter,
   LiveV2SessionEventsMixin,
   build_init_body,
   build_live_init_url,
@@ -79,7 +79,7 @@ class LiveV2Session(LiveV2SessionEventsMixin):
     # The API the init goes to: Gladia's cloud API gets no Enterprise field (enterprise_types.py)
     self._api_url = api_url
 
-    self._event_emitter = EventEmitter()
+    self._event_emitter = LiveEventEmitter()
     self._status: LiveV2SessionStatus = "starting"
     self._init_session_response: LiveV2InitResponse | None = None
 
@@ -92,6 +92,7 @@ class LiveV2Session(LiveV2SessionEventsMixin):
     self._ready_event = threading.Event()
     self._ws_thread: threading.Thread | None = None
     self._pending_stop = False
+    self._destroyed = False
 
     # Start lifecycle in background thread (HTTP init -> WS connect -> pump)
     self._ws_thread = threading.Thread(
@@ -146,40 +147,57 @@ class LiveV2Session(LiveV2SessionEventsMixin):
       resp = self._http_client.post(
         build_live_init_url(self._region),
         json=init_body_for(build_init_body(self._init_options), self._api_url),
+        # Same key on every retry, so that a retry cannot create a second session
+        headers={"Idempotency-Key": str(uuid.uuid4())},
       )
       return LiveV2InitResponse.from_json(resp.content)
     except Exception as err:
-      _ = self._event_emitter.emit("error", err)
-      self._do_destroy(1006, "Couldn't start a new session")
+      if not self._destroyed:
+        _ = self._event_emitter.emit("error", err)
+        self._do_destroy(1006, "Couldn't start a new session")
       raise err
 
   def _start_session(self) -> None:
     try:
       session = self._init_session_response
-      if not session:
+      # end_session() may have been called while the session was being created
+      if not session or self._destroyed:
         return
 
       self._status = emit_started_if_needed(self._event_emitter, self._status, session)
       maybe_emit_start_session_message(self._event_emitter, self._options, session)
       self._connect_ws(session.url)
     except Exception as err:
-      _ = self._event_emitter.emit("error", err)
-      self._do_destroy(1006, "Couldn't start a new session")
+      if not self._destroyed:
+        _ = self._event_emitter.emit("error", err)
+        self._do_destroy(1006, "Couldn't start a new session")
 
   def _connect_ws(self, ws_url: str) -> None:
     ws = self._ws_client.create_session(ws_url)
-    self._ws = ws
+
+    # Together with _do_destroy: either it sees this WebSocket and closes it, or none is opened
+    with self._state_lock:
+      if self._destroyed:
+        return
+      self._ws = ws
 
     def _on_connecting(info: dict[str, Any]) -> None:
-      self._status = "connecting"
+      # A reconnect after stop_recording() keeps "ending", for _on_open to send the stop again
+      with self._state_lock:
+        if self._destroyed:
+          return
+        if self._status != "ending":
+          self._status = "connecting"
       attempt = int(info.get("attempt", 1))
       _ = self._event_emitter.emit("connecting", LiveV2ConnectingMessage(attempt=attempt))
 
     def _on_open(info: dict[str, Any]) -> None:
       # Flush any buffered audio through the worker queue
       with self._state_lock:
+        if self._destroyed:
+          return
         buffered = self._audio_buffer
-        pending_stop = self._pending_stop
+        pending_stop = self._pending_stop or self._status == "ending"
       if buffered and len(buffered):
         with contextlib.suppress(Exception):
           send_audio_in_chunks(ws, buffered)
@@ -193,7 +211,10 @@ class LiveV2Session(LiveV2SessionEventsMixin):
         # Stop message already enqueued above if needed
         return
 
-      self._status = "connected"
+      with self._state_lock:
+        if self._destroyed or self._status == "ending":
+          return
+        self._status = "connected"
       attempt = int(info.get("attempt", 1))
       _ = self._event_emitter.emit("connected", LiveV2ConnectedMessage(attempt=attempt))
       self._ready_event.set()
@@ -253,15 +274,19 @@ class LiveV2Session(LiveV2SessionEventsMixin):
       while not self._ws_stop.is_set() and self._status != "ended":
         time.sleep(0.05)
     except Exception as err:
-      _ = self._event_emitter.emit("error", err)
-      self._do_destroy(1006, "Worker aborted due to error")
+      # _init_session already reports its errors and ends the session
+      if not self._destroyed:
+        _ = self._event_emitter.emit("error", err)
+        self._do_destroy(1006, "Worker aborted due to error")
     finally:
       # Nothing to cleanup here; _do_destroy handles ws closure and listeners
       pass
 
   def _do_destroy(self, code: int = 1006, reason: str | None = None) -> None:
-    if self._status == "ended":
-      return
+    with self._state_lock:
+      if self._destroyed:
+        return
+      self._destroyed = True
 
     self._status = emit_session_ending_events(self._event_emitter, self._status, code, reason)
     # Signal worker to stop

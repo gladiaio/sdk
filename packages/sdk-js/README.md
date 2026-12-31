@@ -26,7 +26,7 @@ Provide an API key with **`apiKey`** or the **`GLADIA_API_KEY`** environment var
 
 You can also set **`GLADIA_API_URL`**. For live sessions, **`GLADIA_REGION`** (`eu-west` / `us-west`) is passed only on session creation (`POST /v2/live`).
 
-### Node.js / Browser (ESM)
+### Node.js (ESM)
 
 ```typescript
 import { GladiaClient } from '@gladiaio/sdk'
@@ -46,35 +46,71 @@ const gladiaClient = new GladiaClient({
 })
 ```
 
-### Browser (script tag)
+### Browser
+
+> [!WARNING]
+> Never put your API key in a web page or in any code your users receive. Anyone can read it there, then use your
+> account and download your transcriptions. Keep it on your server.
+
+**Live transcription**: create the session on your server, and send only its `id` and `url` to the browser. The URL gives
+access to that one session, so return it only to the user it was created for.
+
+```javascript
+// On your server, in a route that checks who the user is
+const response = await fetch('https://api.gladia.io/v2/live', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-gladia-key': process.env.GLADIA_API_KEY },
+  body: JSON.stringify({ encoding: 'wav/pcm', sample_rate: 16000 }),
+})
+const { id, url } = await response.json()
+```
+
+```javascript
+// In the browser. `/api/live-session` is the route above
+import { GladiaClient } from '@gladiaio/sdk'
+
+const { id, url } = await (await fetch('/api/live-session', { method: 'POST' })).json()
+
+const gladiaClient = new GladiaClient({ apiUrl: window.location.origin })
+const liveSession = gladiaClient.liveV2().connectSession({ id, url })
+```
+
+**Everything else**: set **`apiUrl`** to a proxy you control, and leave **`apiKey`** out. The proxy checks who the user is,
+forwards only the routes you need to `https://api.gladia.io`, and adds the `x-gladia-key` header.
 
 ```html
 <script src="https://unpkg.com/@gladiaio/sdk"></script>
 
 <script>
   const gladiaClient = new Gladia.GladiaClient({
-    apiKey: 'your-api-key',
+    apiUrl: 'https://gladia-proxy.example.com',
   })
 </script>
 ```
 
 ## Pre-recorded transcription
 
-**`transcribe()`** accepts a file path (Node), **`http(s)` URL**, **`File`**, or **`Blob`**. It uploads when needed, then polls until the job completes.
+**`transcribe()`** accepts an **`http(s)` URL**, **`File`**, or **`Blob`**. It uploads when needed, then polls until the job completes. To transcribe a local file (Node), upload it first with **`uploadFile()`**.
 
 ```typescript
 import { GladiaClient } from '@gladiaio/sdk'
 import 'dotenv/config'
 
 const gladiaClient = new GladiaClient()
-const audioPath = '../data/online-meeting-example.mp4'
+const preRecorded = gladiaClient.preRecorded()
 
-const result = await gladiaClient.preRecorded().transcribe(audioPath, {
+const { audio_url } = await preRecorded.uploadFile('../data/online-meeting-example.mp4')
+const result = await preRecorded.transcribe(audio_url, {
   language_config: { languages: ['en'] },
 })
 
 console.log(result.result?.transcription?.full_transcript ?? '')
 ```
+
+> [!WARNING]
+> `uploadFile()` reads the path it is given: never pass it a value that comes from your users. Passing a path to
+> `transcribe()` still works but is deprecated, since a URL received from a user could then be a path on your server. It
+> will be removed in the next major version.
 
 See all [supported languages here](https://docs.gladia.io/chapters/language/supported-languages) !
 
@@ -87,7 +123,7 @@ If your runtime has no top-level `await`, wrap calls in an **`async`** function:
 ```typescript
 async function main() {
   const gladiaClient = new GladiaClient()
-  const result = await gladiaClient.preRecorded().transcribe('./audio.mp3')
+  const result = await gladiaClient.preRecorded().transcribe('https://example.com/audio.mp3')
   console.log(result.result?.transcription?.full_transcript ?? '')
 }
 
@@ -128,6 +164,9 @@ liveSession.on('error', (err) => {
 liveSession.once('ended', () => {
   console.log(`Session ${liveSession.sessionId} ended`)
 })
+
+liveSession.sendAudio(/* <audio_chunk> */)
+liveSession.stopRecording()
 ```
 
 Options the SDK does not type yet are sent as they are: pass them with a cast.
@@ -139,6 +178,21 @@ the session over, the SDK asks the server for a secret resume key and presents i
 do on your side. The key stays in memory: it is never in a URL, a log, an error or a `message` event.
 A server that does not support resume keys works as before, without this protection. Close code `4401` (a missing or
 wrong key, among others) always ends the session, whatever the WebSocket retry options.
+
+A session opens at most 10 connections, the first one included. Change it with **`wsRetry.maxConnections`** (`Infinity`
+for no limit); `0` or `1` turns reconnections off.
+
+### Trusted WebSocket hosts
+
+The SDK only connects to the host of your `apiUrl` and to `gladia.io` and its subdomains, over TLS. If your deployment
+serves its WebSockets from another host, list it in **`wsTrustedHosts`**:
+
+```javascript
+const gladiaClient = new GladiaClient({
+  apiUrl: 'https://gladia.example.com',
+  wsTrustedHosts: ['gladia-ws.example.com'],
+})
+```
 
 ### Gladia Enterprise options
 
@@ -158,11 +212,6 @@ const liveSession = gladiaClient.liveV2().startSession({
 | field    | values                                                                      |                                                                                                                                                                                     |
 | -------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `finals` | `'end_of_turn'`, `'sentence_or_end_of_turn'`, `'sentence'`, `'endpointing'` | which event closes a final transcript: the speaker's turn (voice agents), a sentence (meeting recorders, subtitles), or the `endpointing` silence alone (the cloud API's behaviour) |
-
-liveSession.sendAudio(/_ <audio_chunk> _/)
-liveSession.stopRecording()
-
-````
 
 See all the [supported languages here](https://docs.gladia.io/chapters/language/supported-languages) !
 
@@ -190,7 +239,7 @@ async function runLive() {
 }
 
 runLive().catch(console.error)
-````
+```
 
 When you need the session id as soon as the backend has created the session:
 

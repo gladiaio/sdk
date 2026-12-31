@@ -42,6 +42,7 @@ class LiveV2AsyncClient:
       retry=options.ws_retry,
       timeout=options.ws_timeout,
       resume_key=True,
+      trusted_hosts=options.ws_trusted_hosts,
     )
 
     self._options = options

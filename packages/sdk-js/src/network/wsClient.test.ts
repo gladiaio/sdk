@@ -41,9 +41,9 @@ function partialOptions(
     timeout: 1000,
     ...options,
     retry: {
-      maxAttemptsPerConnection: 0,
+      maxAttemptsPerConnection: Infinity,
       delay: () => 0,
-      maxConnections: 0,
+      maxConnections: Infinity,
       closeCodes: [],
       ...options?.retry,
     },
@@ -480,14 +480,14 @@ describe('WebSocketClient + WebSocketSession', () => {
     expect(closeSpy).not.toHaveBeenCalled()
   })
 
-  it('should retry unlimited times with maxAttemptsPerConnection 0', async () => {
+  it('should retry unlimited times with maxAttemptsPerConnection Infinity', async () => {
     const connectingSpy = vi.fn()
     const closeSpy = vi.fn()
 
     client = new WebSocketClient(
       partialOptions({
         retry: {
-          maxAttemptsPerConnection: 0,
+          maxAttemptsPerConnection: Infinity,
           delay: () => 10,
           closeCodes: [1002],
         },
@@ -567,14 +567,52 @@ describe('WebSocketClient + WebSocketSession', () => {
     expect(closeSpy).toHaveBeenCalledWith({ code: 1002, reason: 'Test close 2' })
   })
 
-  it('should allow unlimited connections with maxConnections = 0', async () => {
+  it('should not reconnect with maxConnections = 0', async () => {
+    const closeSpy = vi.fn()
+
+    client = new WebSocketClient(
+      partialOptions({ retry: { closeCodes: [1002], maxConnections: 0 } })
+    )
+    session = client.createSession('ws://localhost:8080')
+    session.onclose = closeSpy
+    await tick()
+    simulateOpen()
+    simulateClose(1002, 'Test close')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(mockNewWebSocket).toHaveBeenCalledTimes(1)
+    expect(closeSpy).toHaveBeenCalledWith({ code: 1002, reason: 'Test close' })
+  })
+
+  it('should wait between reconnections, except for the first one', async () => {
+    const delay = vi.fn(() => 30)
+    client = new WebSocketClient(partialOptions({ retry: { closeCodes: [1002], delay } }))
+    session = client.createSession('ws://localhost:8080')
+    await tick()
+
+    simulateOpen()
+    simulateClose(1002, '')
+    await tick()
+    expect(mockNewWebSocket).toHaveBeenCalledTimes(2)
+    expect(delay).not.toHaveBeenCalled()
+
+    simulateOpen()
+    simulateClose(1002, '')
+    await tick()
+    expect(mockNewWebSocket).toHaveBeenCalledTimes(2)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(mockNewWebSocket).toHaveBeenCalledTimes(3)
+    expect(delay).toHaveBeenCalledWith(1)
+  })
+
+  it('should allow unlimited connections with maxConnections = Infinity', async () => {
     const errorSpy = vi.fn()
 
     client = new WebSocketClient(
       partialOptions({
         retry: {
           maxAttemptsPerConnection: 5,
-          maxConnections: 0,
+          maxConnections: Infinity,
         },
       })
     )

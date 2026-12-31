@@ -71,6 +71,7 @@ class HttpRetryOptions:
   """Retry behavior for HTTP requests. Retries are not triggered after a timeout."""
 
   max_attempts: int = 2
+  """Maximum number of attempts for a request. 0 or 1 for no retry."""
   status_codes: list[int | tuple[int, int]] = field(
     default_factory=lambda: [408, 413, (500, 599), 429]
   )
@@ -78,7 +79,7 @@ class HttpRetryOptions:
   delay: Callable[[int], float] = lambda attempt: min(0.3 * (2.0 ** (attempt - 1)), 10)
 
   def __post_init__(self) -> None:
-    object.__setattr__(self, "max_attempts", max(0, self.max_attempts))
+    object.__setattr__(self, "max_attempts", max(1, self.max_attempts))
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,18 +87,20 @@ class WebSocketRetryOptions:
   """Retry behavior for WebSocket connections. Attempt count resets after a successful connection. Retries are not triggered after a timeout."""
 
   max_attempts_per_connection: int = 5
+  """Maximum number of attempts for a connection. 0 or 1 for no retry."""
   """Delay in seconds between reconnection attempts. Callable(attempt_number) -> seconds."""
   delay: Callable[[int], float] = lambda attempt: min(0.3 * (2.0 ** (attempt - 1)), 2)
-  max_connections: int = 0
+  max_connections: int = 10
+  """Maximum number of connections over a whole live session, the first one included. 0 or 1 for no reconnection."""
   close_codes: list[int | tuple[int, int]] = field(
     default_factory=lambda: [(1002, 4399), (4500, 9999)]
   )
 
   def __post_init__(self) -> None:
     object.__setattr__(
-      self, "max_attempts_per_connection", max(0, self.max_attempts_per_connection)
+      self, "max_attempts_per_connection", max(1, self.max_attempts_per_connection)
     )
-    object.__setattr__(self, "max_connections", max(0, self.max_connections))
+    object.__setattr__(self, "max_connections", max(1, self.max_connections))
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +125,9 @@ class GladiaClientOptions:
   ws_retry: WebSocketRetryOptions = WebSocketRetryOptions()
   """WebSocket connection timeout in seconds. Default 10. Retries are not triggered after a timeout."""
   ws_timeout: float = DEFAULT_WS_TIMEOUT
+  # Hosts a live session may connect to, besides the one of api_url and Gladia's own hosts. Only
+  # needed when your deployment serves its WebSockets from another host than its API.
+  ws_trusted_hosts: tuple[str, ...] = ()
 
   def __post_init__(self) -> None:
     object.__setattr__(self, "http_timeout", max(0, self.http_timeout))
@@ -143,5 +149,6 @@ class GladiaClientOptions:
       f"prerecorded_timeouts={self.prerecorded_timeouts!r}, "
       f"live_timeouts={self.live_timeouts!r}, "
       f"ws_retry={self.ws_retry!r}, "
-      f"ws_timeout={self.ws_timeout!r})"
+      f"ws_timeout={self.ws_timeout!r}, "
+      f"ws_trusted_hosts={self.ws_trusted_hosts!r})"
     )

@@ -26,7 +26,82 @@ permissions:
   contents: read
 
 jobs:
+  # Runs third-party code (dependencies, Nx), so it holds no secret and no write token: the bump
+  # is handed over to the next job as a patch.
+  bump:
+    name: Bump the version
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      tag: ${{ steps.bump.outputs.tag }}
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+          no-cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: '0.10.10'
+          enable-cache: false
+      - name: Install Python deps
+        run: bun nx run-many -t sync
+
+      - name: Bump the version
+        id: bump
+        env:
+          PROJECT: ${{ inputs.project }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          NX_DAEMON: 'false'
+        run: |
+          version="${REQUESTED_VERSION#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version '${REQUESTED_VERSION}': expected MAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          tag="${PROJECT}@${version}"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag ${tag} already exists." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "refs/heads/release/${tag}" >/dev/null 2>&1; then
+            echo "Branch release/${tag} already exists." >&2
+            exit 1
+          fi
+
+          # Bumps the manifest, version file, lockfiles and changelog; does not commit.
+          bun run release -- --project "$PROJECT" --version "$version"
+
+          git add -A
+          git diff --cached --binary > "${RUNNER_TEMP}/release.patch"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-patch
+          path: ${{ runner.temp }}/release.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the GitHub App write token, so it installs nothing.
   release:
+    needs: bump
     name: Open release pull request
     runs-on: ubuntu-latest
     steps:
@@ -51,62 +126,39 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 0
+          ref: ${{ needs.bump.outputs.sha }}
           token: ${{ steps.generate-token-sdk-publisher.outputs.token }}
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: latest
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - run: bun install
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          enable-cache: true
-      - name: Install Python deps
-        run: bun nx run-many -t sync
+          name: release-patch
+          path: ${{ runner.temp }}
 
       - name: Create release pull request
         env:
           GH_TOKEN: ${{ steps.generate-token-sdk-publisher.outputs.token }}
           APP_SLUG: ${{ steps.generate-token-sdk-publisher.outputs.app-slug }}
           PROJECT: ${{ inputs.project }}
-          REQUESTED_VERSION: ${{ inputs.version }}
-          NX_DAEMON: 'false'
+          TAG: ${{ needs.bump.outputs.tag }}
+          VERSION: ${{ needs.bump.outputs.version }}
         run: |
-          version="${REQUESTED_VERSION#v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid version '${REQUESTED_VERSION}': expected MAJOR.MINOR.PATCH." >&2
-            exit 1
-          fi
-          tag="${PROJECT}@${version}"
-          branch="release/${tag}"
-
-          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-            echo "Tag ${tag} already exists." >&2
-            exit 1
-          fi
-          if git ls-remote --exit-code --heads origin "refs/heads/${branch}" >/dev/null 2>&1; then
-            echo "Branch ${branch} already exists." >&2
-            exit 1
-          fi
-
-          # Bumps the manifest, version file, lockfiles and changelog; does not commit.
-          bun run release -- --project "$PROJECT" --version "$version"
+          branch="release/${TAG}"
 
           git switch -c "$branch"
+          git apply --index "${RUNNER_TEMP}/release.patch"
           git config user.name "$APP_SLUG"
           git config user.email "${APP_SLUG}@gladia.io"
-          git add -A
-          git commit -m "chore(release): ${tag}"
+          git commit -m "chore(release): ${TAG}"
           git push origin "$branch"
-          gh pr create \
+          url="$(gh pr create \
             --base main \
             --head "$branch" \
-            --title "chore(release): ${tag}" \
-            --body "Bumps ${PROJECT} to ${version}. Merging this PR publishes ${tag} and creates its tag and GitHub release."
+            --title "chore(release): ${TAG}" \
+            --body "Bumps ${PROJECT} to ${VERSION}. Merging this PR publishes ${TAG} and creates its tag and GitHub release.")"
+          echo "$url"
+
+          # The check that Publish runs after the merge, run now so that a pull request it would
+          # refuse is noticed before.
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${url##*/}/files" \
+            | jq --slurp --arg author "${APP_SLUG}[bot]" '{author: $author, files: add}' \
+            | node tools/scripts/check-release-pr.mjs "$PROJECT" "$VERSION"

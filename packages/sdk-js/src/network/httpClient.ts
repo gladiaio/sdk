@@ -1,4 +1,4 @@
-import { buildUrl, deepMergeObjects, sleep } from '../helpers.js'
+import { buildUrl, deepMergeObjects, normalizeAttemptLimit, sleep } from '../helpers.js'
 import type { HttpRetryOptions, QueryParams } from '../types.js'
 import { initFetch } from './iso-fetch.js'
 import type { Headers } from './types.js'
@@ -174,6 +174,48 @@ function isAbortError(error: unknown): boolean {
 
 const MAX_REDIRECTS = 20
 
+/** The only headers sent to another origin than the API: everything else may hold a credential. */
+const CROSS_ORIGIN_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
+
+function keepCrossOriginHeaders(headers: Headers): Headers {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => CROSS_ORIGIN_HEADERS.has(name.toLowerCase()))
+  )
+}
+
+/** A redirect the client refuses to follow. Never retried: the server would answer the same. */
+class RedirectError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RedirectError'
+  }
+}
+
+/** The server answered with a success, but its body could not be read. Never retried. */
+class ResponseBodyError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'ResponseBodyError'
+  }
+}
+
+/** Longest `Retry-After` honoured when the client has no timeout. */
+const MAX_RETRY_AFTER_MS = 60_000
+
+const RETRY_AFTER_STATUSES = new Set([429, 503])
+
+/** Delay asked by a `Retry-After` header (seconds or HTTP date), in milliseconds. */
+function parseRetryAfter(value: string | null | undefined): number | undefined {
+  const text = value?.trim()
+  if (!text) return undefined
+  if (/^\d+$/.test(text)) return Number(text) * 1_000
+  const date = Date.parse(text)
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
+}
+
+/** Statuses whose `Response` cannot be built with a body. */
+const NULL_BODY_STATUSES = new Set([204, 205, 304])
+
 async function fetchFollowingRedirects(
   selectedFetch: typeof fetch,
   url: URL,
@@ -185,9 +227,9 @@ async function fetchFollowingRedirects(
   let body = init.body
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-    // Credentials are only ever sent to the configured API origin, including on the first request.
+    // Custom headers are only ever sent to the configured API origin, including on the first request.
     if (url.origin !== trustedOrigin && headers) {
-      headers = stripSensitiveHeaders(headers)
+      headers = keepCrossOriginHeaders(headers)
     }
     const response = await selectedFetch(url, {
       ...init,
@@ -198,15 +240,28 @@ async function fetchFollowingRedirects(
     })
     const location = response.headers.get('location')
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response
-    if (redirects === MAX_REDIRECTS) throw new Error(`Too many redirects for ${init.method} ${url}`)
+    if (redirects === MAX_REDIRECTS) {
+      throw new RedirectError(`Too many redirects for ${init.method} ${url}`)
+    }
 
     const nextUrl = new URL(location, url)
+    if (url.protocol === 'https:' && nextUrl.protocol !== 'https:') {
+      throw new RedirectError(
+        `Refusing to follow a redirect from ${url.origin} to ${nextUrl.origin}: it is not https`
+      )
+    }
     if (url.origin !== nextUrl.origin && headers) {
-      headers = stripSensitiveHeaders(headers)
+      headers = keepCrossOriginHeaders(headers)
     }
     if (response.status === 303 || ([301, 302].includes(response.status) && method === 'POST')) {
       method = 'GET'
       body = undefined
+    }
+    if (url.origin !== nextUrl.origin && body != null) {
+      // A 307 or 308 would send the audio or the job options to another origin
+      throw new RedirectError(
+        `Refusing to send the body of ${init.method} ${url.origin}${url.pathname} to another origin (${nextUrl.origin})`
+      )
     }
     await response.arrayBuffer()
     url = nextUrl
@@ -231,8 +286,7 @@ export class HttpClient {
     this.retry = options.retry
     this.timeout = options.timeout
 
-    // Ensure maxAttempts, maxDelay and timeout are non-negative integers
-    this.retry.maxAttempts = Math.max(0, Math.floor(this.retry.maxAttempts))
+    this.retry.maxAttempts = normalizeAttemptLimit(this.retry.maxAttempts)
     this.timeout = Math.max(0, Math.floor(this.timeout))
 
     this.fetchPromise = initFetch()
@@ -287,16 +341,14 @@ export class HttpClient {
 
     const overallStart = Date.now()
     const attemptErrors: Error[] = []
-
-    let attempt = 0
     const limit = this.retry.maxAttempts
 
-    while (true) {
-      attempt += 1
+    for (let attempt = 1; ; attempt += 1) {
+      let retryAfterMs: number | undefined
 
       // Prepare AbortController that combines user signal and timeout
       const controller = new AbortController()
-      const onUserAbort = () => controller.abort((userSignal as any)?.reason)
+      const onUserAbort = () => controller.abort(userSignal?.reason)
       let timeoutId: ReturnType<typeof setTimeout> | undefined
       let timedOut = false
 
@@ -305,7 +357,7 @@ export class HttpClient {
           if (userSignal.aborted) {
             // Respect user pre-aborted signal
             throw new Error('Request aborted by the provided AbortSignal', {
-              cause: (userSignal as any).reason,
+              cause: userSignal.reason,
             })
           }
           userSignal.addEventListener('abort', onUserAbort, { once: true })
@@ -336,114 +388,104 @@ export class HttpClient {
           new URL(this.baseUrl).origin
         )
 
-        // Clear timeout on successful resolution
-        if (timeoutId) clearTimeout(timeoutId)
-        if (userSignal) userSignal.removeEventListener('abort', onUserAbort)
-
-        if (!response.ok) {
-          const httpErr = await createHttpError(method, url, response)
-
-          // Retry only if status is retryable and attempts remain
-          // When limit is 0, retry unlimited times
-          // When limit is 1, no retries (only initial attempt)
-          // When limit is 2, 1 retry (initial + 1 retry)
-          const shouldRetry = limit === 0 ? true : attempt < limit
-          if (shouldRetry && matchesStatus(response.status, this.retry.statusCodes)) {
-            attemptErrors.push(httpErr)
-            const delayMs = this.retry.delay(attempt)
-            await sleep(delayMs)
-            continue
-          }
-
-          // Not retryable or attempts exhausted -> throw and handle in catch
-          throw httpErr
+        // The timeout and the user signal stay armed until the whole body is read: a server that
+        // sends its headers and then stalls must not hang the caller.
+        if (response.ok) {
+          return await readSuccessfulResponse<ResponseType>(
+            response,
+            rawResponse ?? false,
+            `${method} ${url.origin}${url.pathname}`
+          )
         }
 
-        if (rawResponse) {
-          return response as ResponseType
+        if (RETRY_AFTER_STATUSES.has(response.status)) {
+          retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
         }
-
-        if (response.headers.get('content-type')?.includes('application/json')) {
-          return (await response.json()) as ResponseType
-        }
-        return response as ResponseType
+        const httpError = await createHttpError(method, url, response)
+        // createHttpError tolerates an unreadable body, but not a timeout or an abort
+        controller.signal.throwIfAborted()
+        throw httpError
       } catch (err) {
-        // Clear timers and listeners
-        if (timeoutId) clearTimeout(timeoutId)
-        if (userSignal) userSignal.removeEventListener('abort', onUserAbort)
+        const elapsed = Date.now() - overallStart
 
         if (timedOut) {
           // No retry after timeout
-          const elapsed = Date.now() - overallStart
-          const timeoutError = new TimeoutError(
+          throw new TimeoutError(
             `Request timed out after ${effectiveTimeout}ms on attempt ${attempt} (duration=${elapsed}ms) for ${method} ${url}`,
             effectiveTimeout,
             { cause: err }
           )
-          throw timeoutError
         }
 
-        if (isAbortError(err) || (userSignal && userSignal.aborted)) {
+        if (isAbortError(err) || userSignal?.aborted) {
           // User abort should be clear and not retried
-          const elapsed = Date.now() - overallStart
-          const abortErr = new Error(
+          throw new Error(
             `Request aborted by the provided AbortSignal after ${elapsed}ms for ${method} ${url}`,
             { cause: err }
           )
-          throw abortErr
+        }
+
+        if (err instanceof RedirectError || err instanceof ResponseBodyError) {
+          throw err
         }
 
         // Other errors (HTTP or network) — decide retry policy here
         const asError = err instanceof Error ? err : new Error(String(err))
-
-        if (asError instanceof HttpError) {
-          const retryable = matchesStatus(asError.status, this.retry.statusCodes)
-          // When limit is 0, retry unlimited times
-          // When limit is 1, no retries (only initial attempt)
-          // When limit is 2, 1 retry (initial + 1 retry)
-          const shouldRetry = limit === 0 ? true : attempt < limit
-          if (retryable && shouldRetry) {
-            attemptErrors.push(asError)
-            await sleep(this.retry.delay(attempt))
-            continue
-          }
-
-          if (attemptErrors.length > 0) {
-            attemptErrors.push(asError)
-            const elapsed = Date.now() - overallStart
-            const aggregate = new AggregateError(attemptErrors, 'All retry attempts failed')
-            const finalError = new Error(
-              `HTTP request failed after ${attempt} attempts over ${elapsed}ms for ${method} ${url}`,
-              { cause: aggregate }
-            )
-            throw finalError
-          }
-
-          // No prior attempts, not retryable -> surface the HttpError
-          throw asError
-        }
-
-        // Non-HTTP (e.g., network) error
-        // When limit is 0, retry unlimited times
-        // When limit is 1, no retries (only initial attempt)
-        // When limit is 2, 1 retry (initial + 1 retry)
-        const shouldRetry = limit === 0 ? true : attempt < limit
-        if (shouldRetry) {
-          attemptErrors.push(asError)
-          await sleep(this.retry.delay(attempt))
-          continue
-        }
-
-        // Attempts exhausted — throw aggregated error with attempts and duration
         attemptErrors.push(asError)
-        const elapsed = Date.now() - overallStart
-        const aggregate = new AggregateError(attemptErrors, 'All retry attempts failed')
-        const finalError = new Error(
-          `HTTP request failed after ${attempt} attempts over ${elapsed}ms for ${method} ${url}`,
-          { cause: aggregate }
-        )
-        throw finalError
+
+        const isHttpError = asError instanceof HttpError
+        const retryable = !isHttpError || matchesStatus(asError.status, this.retry.statusCodes)
+        if (!retryable || attempt >= limit) {
+          // No prior attempts -> surface the HttpError
+          if (isHttpError && attemptErrors.length === 1) throw asError
+
+          throw new Error(
+            `HTTP request failed after ${attempt} attempts over ${elapsed}ms for ${method} ${url}`,
+            { cause: new AggregateError(attemptErrors, 'All retry attempts failed') }
+          )
+        }
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId)
+        userSignal?.removeEventListener('abort', onUserAbort)
       }
+
+      await sleep(this.retryDelay(attempt, retryAfterMs, effectiveTimeout), userSignal)
     }
+  }
+
+  /** `Retry-After` wins over a shorter configured delay, but never waits more than the timeout. */
+  private retryDelay(attempt: number, retryAfterMs: number | undefined, timeout: number): number {
+    const delay = this.retry.delay(attempt)
+    if (retryAfterMs === undefined) return delay
+    return Math.max(delay, Math.min(retryAfterMs, timeout > 0 ? timeout : MAX_RETRY_AFTER_MS))
+  }
+}
+
+/**
+ * Read the whole body of a successful response. The job may have been created already, so a
+ * failure here is reported and never retried.
+ */
+async function readSuccessfulResponse<ResponseType>(
+  response: Response,
+  rawResponse: boolean,
+  request: string
+): Promise<ResponseType> {
+  const isJson = response.headers.get('content-type')?.includes('application/json')
+  try {
+    if (!rawResponse && isJson) {
+      return (await response.json()) as ResponseType
+    }
+    const body = await response.arrayBuffer()
+    return new Response(NULL_BODY_STATUSES.has(response.status) ? null : body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }) as ResponseType
+  } catch (err) {
+    if (isAbortError(err)) throw err
+    throw new ResponseBodyError(
+      `Invalid response body for ${request} (status ${response.status}); the request is not sent again`,
+      { cause: err }
+    )
   }
 }

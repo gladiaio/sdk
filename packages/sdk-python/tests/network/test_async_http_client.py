@@ -279,19 +279,18 @@ def test_retry_limits(monkeypatch):
   run(client2.get("/test"))
   assert calls["n"] == 2
 
-  # limit 0: unlimited retries until success on 5th
+  # limit 0: no retry, like limit 1
   calls = {"n": 0}
   client3 = new_http_client(retry=HttpRetryOptions(max_attempts=0, status_codes=[(500, 599)]))
 
   async def r3(method, url, **kwargs):
     calls["n"] += 1
-    if calls["n"] < 5:
-      return make_response(500, "")
-    return make_response(200)
+    return make_response(500, "")
 
   monkeypatch.setattr(client3._client, "request", r3)
-  run(client3.get("/test"))
-  assert calls["n"] == 5
+  with pytest.raises(HttpError):
+    run(client3.get("/test"))
+  assert calls["n"] == 1
 
 
 def test_query_params(monkeypatch):

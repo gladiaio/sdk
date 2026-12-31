@@ -5,11 +5,14 @@ import difflib
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from functools import partial
 from typing import Any, final
 
 import httpx
+from typing_extensions import override
 
 from gladiaio_sdk.client_options import HttpRetryOptions, QueryParams
 from gladiaio_sdk.network.helper import build_url, matches_status
@@ -26,19 +29,181 @@ def _strip_sensitive_headers(headers: dict[str, str] | None) -> dict[str, str]:
   return {k: v for k, v in headers.items() if k.lower() not in _SENSITIVE_HEADERS}
 
 
+# The only headers sent to another origin than the API: everything else may hold a credential.
+_CROSS_ORIGIN_HEADERS = frozenset(
+  {
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "connection",
+    "content-length",
+    "host",
+    "transfer-encoding",
+    "user-agent",
+  }
+)
+
+
+@final
+class _RedirectError(Exception):
+  """A redirect the client refuses to follow. Never retried: the server would answer the same."""
+
+
+@final
+class _ResponseBodyError(Exception):
+  """The server answered with a success, but its body could not be read. Never retried."""
+
+
+def _is_same_origin(a: httpx.URL, b: httpx.URL) -> bool:
+  return (a.scheme, a.host, a.port) == (b.scheme, b.host, b.port)
+
+
 def _protect_credentials(request: httpx.Request, *, origin: httpx.URL) -> None:
   """HTTPX calls request hooks before each redirect hop."""
-  if (request.url.scheme, request.url.host, request.url.port) != (
-    origin.scheme,
-    origin.host,
-    origin.port,
-  ):
-    for header in _SENSITIVE_HEADERS:
-      request.headers.pop(header, None)
+  if not _is_same_origin(request.url, origin):
+    for header in list(request.headers.keys()):
+      if header.lower() not in _CROSS_ORIGIN_HEADERS:
+        request.headers.pop(header, None)
 
 
 async def _async_protect_credentials(request: httpx.Request, *, origin: httpx.URL) -> None:
   _protect_credentials(request, origin=origin)
+
+
+def _check_redirect(response: httpx.Response) -> None:
+  """Refuse a redirect that would drop TLS, or send a request body to another origin."""
+  if not response.has_redirect_location:
+    return
+  url = response.request.url
+  next_url = url.join(response.headers["location"])
+  if url.scheme == "https" and next_url.scheme != "https":
+    raise _RedirectError(
+      f"Refusing to follow a redirect from https://{url.host} to {next_url.scheme}://{next_url.host}: "
+      "it is not https"
+    )
+  if (
+    response.status_code in (307, 308)
+    and response.request.method in ("POST", "PUT", "PATCH")
+    and not _is_same_origin(url, next_url)
+  ):
+    # The audio or the job options would go to another origin
+    raise _RedirectError(
+      f"Refusing to send the body of {response.request.method} {url.host}{url.path}"
+      f" to another origin ({next_url.host})"
+    )
+
+
+@final
+class _BodyGuard:
+  """Bounds how long a response body may take, and tells a broken success body from other errors.
+
+  HTTPX applies its timeout to each read: a server sending a byte at a time would never hit it.
+  """
+
+  def __init__(self, response: httpx.Response) -> None:
+    self._is_success = response.is_success
+    self._request = response.request
+    timeout = response.request.extensions.get("timeout", {}).get("read")
+    self._deadline = time.monotonic() + timeout if timeout else None
+
+  def check_deadline(self) -> None:
+    if self._deadline is not None and time.monotonic() > self._deadline:
+      raise httpx.ReadTimeout("The response body took too long", request=self._request)
+
+  def convert_error(self, err: httpx.TransportError) -> Exception:
+    if self._is_success and not isinstance(err, httpx.TimeoutException):
+      url = self._request.url
+      return _ResponseBodyError(
+        f"Invalid response body for {self._request.method} {url.host}{url.path}: {err}; "
+        "the request is not sent again"
+      )
+    return err
+
+
+@final
+class _GuardedStream(httpx.SyncByteStream):
+  def __init__(self, stream: httpx.SyncByteStream, guard: _BodyGuard) -> None:
+    self._stream = stream
+    self._guard = guard
+
+  @override
+  def __iter__(self) -> Iterator[bytes]:
+    try:
+      for chunk in self._stream:
+        self._guard.check_deadline()
+        yield chunk
+    except httpx.TransportError as err:
+      raise self._guard.convert_error(err) from err
+
+  @override
+  def close(self) -> None:
+    self._stream.close()
+
+
+@final
+class _AsyncGuardedStream(httpx.AsyncByteStream):
+  def __init__(self, stream: httpx.AsyncByteStream, guard: _BodyGuard) -> None:
+    self._stream = stream
+    self._guard = guard
+
+  @override
+  async def __aiter__(self) -> AsyncIterator[bytes]:
+    try:
+      async for chunk in self._stream:
+        self._guard.check_deadline()
+        yield chunk
+    except httpx.TransportError as err:
+      raise self._guard.convert_error(err) from err
+
+  @override
+  async def aclose(self) -> None:
+    await self._stream.aclose()
+
+
+def _guard_response(response: httpx.Response) -> None:
+  """HTTPX calls response hooks for each hop, before it reads the body or follows a redirect."""
+  if isinstance(response.stream, httpx.SyncByteStream):
+    response.stream = _GuardedStream(response.stream, _BodyGuard(response))
+  _check_redirect(response)
+
+
+async def _async_guard_response(response: httpx.Response) -> None:
+  if isinstance(response.stream, httpx.AsyncByteStream):
+    response.stream = _AsyncGuardedStream(response.stream, _BodyGuard(response))
+  _check_redirect(response)
+
+
+# Longest Retry-After honoured when the client has no timeout, in seconds
+_MAX_RETRY_AFTER = 60.0
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+  """Delay asked by a ``Retry-After`` header (seconds or HTTP date), in seconds."""
+  text = (value or "").strip()
+  if not text:
+    return None
+  if text.isascii() and text.isdigit():
+    return float(text)
+  try:
+    date = parsedate_to_datetime(text)
+  except ValueError:
+    return None
+  if date.tzinfo is None:
+    date = date.replace(tzinfo=timezone.utc)
+  return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+
+
+def _retry_delay(
+  retry: HttpRetryOptions, attempt: int, response: httpx.Response, timeout: float
+) -> float:
+  """``Retry-After`` wins over a shorter configured delay, but never waits more than the timeout."""
+  delay = retry.delay(attempt)
+  if response.status_code not in (429, 503):
+    return delay
+  retry_after = _parse_retry_after(response.headers.get("retry-after"))
+  if retry_after is None:
+    return delay
+  return max(delay, min(retry_after, timeout if timeout > 0 else _MAX_RETRY_AFTER))
 
 
 def _merge_query_params(defaults: QueryParams, url: httpx.URL) -> httpx.QueryParams:
@@ -373,7 +538,10 @@ class AsyncHttpClient:
       base_url=self._base_url,
       timeout=self._timeout,
       follow_redirects=True,
-      event_hooks={"request": [partial(_async_protect_credentials, origin=httpx.URL(base_url))]},
+      event_hooks={
+        "request": [partial(_async_protect_credentials, origin=httpx.URL(base_url))],
+        "response": [_async_guard_response],
+      },
     )
 
   async def close(self) -> None:
@@ -442,9 +610,9 @@ class AsyncHttpClient:
           json_body if isinstance(json_body, dict) else None,
         )
         # Retry conditions
-        should_retry = (limit == 0) or (attempt < limit)
+        should_retry = attempt < limit
         if should_retry and matches_status(response.status_code, self._retry.status_codes):
-          await asyncio.sleep(self._retry.delay(attempt))
+          await asyncio.sleep(_retry_delay(self._retry, attempt, response, effective_timeout))
           continue
         # Throw immediately
         raise http_err
@@ -466,9 +634,11 @@ class AsyncHttpClient:
             f" for {method} {request_url}",
           ) from Exception("All retry attempts failed", err)
         raise
+      except (_RedirectError, _ResponseBodyError):
+        raise
       except Exception as err:
         # Network or other errors
-        should_retry = (limit == 0) or (attempt < limit)
+        should_retry = attempt < limit
         if should_retry:
           attempt_errors.append(err)
           await asyncio.sleep(self._retry.delay(attempt))
@@ -500,7 +670,10 @@ class HttpClient:
       base_url=self._base_url,
       timeout=self._timeout,
       follow_redirects=True,
-      event_hooks={"request": [partial(_protect_credentials, origin=httpx.URL(base_url))]},
+      event_hooks={
+        "request": [partial(_protect_credentials, origin=httpx.URL(base_url))],
+        "response": [_guard_response],
+      },
     )
 
   def close(self) -> None:
@@ -567,9 +740,9 @@ class HttpClient:
           json_body if isinstance(json_body, dict) else None,
         )
         # Retry conditions
-        should_retry = (limit == 0) or (attempt < limit)
+        should_retry = attempt < limit
         if should_retry and matches_status(response.status_code, self._retry.status_codes):
-          time.sleep(self._retry.delay(attempt))
+          time.sleep(_retry_delay(self._retry, attempt, response, effective_timeout))
           continue
         # Throw immediately
         raise http_err
@@ -591,9 +764,11 @@ class HttpClient:
             f" for {method} {request_url}",
           ) from Exception("All retry attempts failed", err)
         raise
+      except (_RedirectError, _ResponseBodyError):
+        raise
       except Exception as err:
         # Network or other errors
-        should_retry = (limit == 0) or (attempt < limit)
+        should_retry = attempt < limit
         if should_retry:
           attempt_errors.append(err)
           time.sleep(self._retry.delay(attempt))

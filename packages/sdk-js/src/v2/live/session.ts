@@ -1,5 +1,5 @@
 import { EventEmitter } from 'eventemitter3'
-import { concatArrayBuffer, toUint8Array } from '../../helpers.js'
+import { concatArrayBuffer, randomUuid, toUint8Array } from '../../helpers.js'
 import { HttpClient } from '../../network/httpClient.js'
 import { WebSocketClient, WebSocketSession, WS_STATES } from '../../network/wsClient.js'
 import type { Region } from '../../types.js'
@@ -153,6 +153,8 @@ export class LiveV2Session {
         signal: this.abortController.signal,
         headers: {
           'Content-Type': 'application/json',
+          // Same key on every retry, so that a retry cannot create a second session
+          'Idempotency-Key': randomUuid(),
         },
         body: JSON.stringify(
           initBodyFor(
@@ -247,7 +249,8 @@ export class LiveV2Session {
     this.webSocketSession = webSocketSession
 
     this.webSocketSession.onconnecting = ({ connection }) => {
-      this._status = 'connecting'
+      // A reconnect after stopRecording() keeps `ending`, for onopen to send the stop again
+      if (this._status !== 'ending') this._status = 'connecting'
       this.emit('connecting', { attempt: connection })
     }
 

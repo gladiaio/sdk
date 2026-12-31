@@ -70,6 +70,7 @@ class GladiaClient:
     live_timeouts: LiveV2Timeouts | None = None,
     ws_retry: WebSocketRetryOptions | None = None,
     ws_timeout: float | None = None,
+    ws_trusted_hosts: tuple[str, ...] | None = None,
   ) -> None: ...
   @overload
   def __init__(
@@ -99,6 +100,7 @@ class GladiaClient:
     live_timeouts: LiveV2Timeouts | None = None,
     ws_retry: WebSocketRetryOptions | None = None,
     ws_timeout: float | None = None,
+    ws_trusted_hosts: tuple[str, ...] | None = None,
   ) -> PreRecordedV2Client: ...
   @overload
   def pre_recorded_v2(
@@ -127,6 +129,7 @@ class GladiaClient:
     live_timeouts: LiveV2Timeouts | None = None,
     ws_retry: WebSocketRetryOptions | None = None,
     ws_timeout: float | None = None,
+    ws_trusted_hosts: tuple[str, ...] | None = None,
   ) -> PreRecordedV2AsyncClient: ...
   @overload
   def pre_recorded_v2_async(
@@ -155,6 +158,7 @@ class GladiaClient:
     live_timeouts: LiveV2Timeouts | None = None,
     ws_retry: WebSocketRetryOptions | None = None,
     ws_timeout: float | None = None,
+    ws_trusted_hosts: tuple[str, ...] | None = None,
   ) -> LiveV2Client: ...
   @overload
   def live_v2(
@@ -182,6 +186,7 @@ class GladiaClient:
     live_timeouts: LiveV2Timeouts | None = None,
     ws_retry: WebSocketRetryOptions | None = None,
     ws_timeout: float | None = None,
+    ws_trusted_hosts: tuple[str, ...] | None = None,
   ) -> LiveV2AsyncClient: ...
   @overload
   def live_v2_async(

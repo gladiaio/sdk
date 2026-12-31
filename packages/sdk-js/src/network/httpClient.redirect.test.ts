@@ -89,7 +89,7 @@ describe('HttpClient cross-origin redirect credentials', () => {
     expect(captured).toHaveLength(1)
     expect(originCaptured[0]?.headers['x-gladia-key']).toBe(secretKey)
     expect(captured[0]?.headers['x-gladia-key']).toBeUndefined()
-    expect(captured[0]?.headers['x-gladia-version']).toBe('SdkJavascript/test')
+    expect(captured[0]?.headers['x-gladia-version']).toBeUndefined()
   })
 
   it('does not forward x-gladia-key when preRecorded.getFile follows a cross-origin redirect', async () => {
@@ -147,7 +147,7 @@ describe('HttpClient cross-origin redirect credentials', () => {
     expect(originCaptured).toHaveLength(0)
     expect(captured).toHaveLength(1)
     expect(captured[0]?.headers['x-gladia-key']).toBeUndefined()
-    expect(captured[0]?.headers['x-gladia-version']).toBe('SdkJavascript/test')
+    expect(captured[0]?.headers['x-gladia-version']).toBeUndefined()
   })
 
   it('sends list pagination urls to the configured API only', async () => {

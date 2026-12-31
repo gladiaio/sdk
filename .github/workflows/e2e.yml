@@ -1,0 +1,59 @@
+name: E2E
+
+# Runs the end-to-end tests against the real API, with the Gladia API key. Never on
+# `pull_request`, which would hand the key to unreviewed code. To test a branch before merging
+# it, review it, then run this workflow manually on it.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: '${{ github.workflow }} @ ${{ github.ref }}'
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2E tests with Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    # Holds GLADIA_API_KEY and the rule about which branches may use it (repository settings).
+    environment: e2e
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: 22
+            projects: e2e-node-cjs,e2e-node-esm,e2e-python
+          - node: 20
+            projects: e2e-node-cjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: '0.10.10'
+          enable-cache: false
+      - name: Install Python deps
+        run: bun nx run-many -t sync
+
+      - name: Run the E2E tests
+        env:
+          GLADIA_API_KEY: ${{ secrets.GLADIA_API_KEY }}
+          PROJECTS: ${{ matrix.projects }}
+        run: bun nx run-many -t test -p "$PROJECTS"
