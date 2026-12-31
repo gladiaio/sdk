@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypeVar, overload
 from urllib.parse import urlencode
+
+from pyee import EventEmitter
+from pyee.asyncio import AsyncIOEventEmitter
+from typing_extensions import override
 
 from gladiaio_sdk.client_options import Region
 from gladiaio_sdk.v2.live.types import (
@@ -50,6 +56,49 @@ class _EventEmitter(Protocol):
   def once(self, event: str, f: Callable[..., Any] | None = None) -> Callable[..., Any]: ...
 
   def emit(self, event: str, *args: Any, **kwargs: Any) -> bool: ...
+
+
+_logger = logging.getLogger("gladiaio_sdk")
+
+
+class LiveEventEmitter(EventEmitter):
+  """An emitter that never raises into the code that emits.
+
+  pyee raises an ``error`` event nobody listens to, and the exceptions of the listeners. Raised in
+  the WebSocket reader, either would stop it and leave the session open but silent. An exception
+  of a listener becomes an ``error`` event, and an ``error`` nobody handles is logged.
+  """
+
+  def __init__(self, *args: Any, **kwargs: Any) -> None:
+    super().__init__(*args, **kwargs)
+    self._emitting_error = threading.local()
+
+  @override
+  def emit(self, event: str, *args: Any, **kwargs: Any) -> bool:
+    if event != "error":
+      try:
+        return super().emit(event, *args, **kwargs)
+      except Exception as err:
+        _ = self.emit("error", err)
+        return True
+
+    err = args[0] if args else None
+    # An `error` listener that raises must not be called again with its own exception
+    if getattr(self._emitting_error, "active", False) or not self.listeners("error"):
+      _logger.error("Unhandled error in a live session: %s", err, exc_info=err)
+      return False
+    self._emitting_error.active = True
+    try:
+      return super().emit(event, *args, **kwargs)
+    except Exception as listener_err:
+      _logger.error("An `error` listener of a live session failed", exc_info=listener_err)
+      return True
+    finally:
+      self._emitting_error.active = False
+
+
+class AsyncLiveEventEmitter(LiveEventEmitter, AsyncIOEventEmitter):
+  """:class:`LiveEventEmitter` that also accepts coroutine listeners."""
 
 
 def send_audio_in_chunks(ws: Any, audio: bytes) -> None:

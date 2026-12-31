@@ -204,6 +204,21 @@ describe('LiveV2Session connectSession', () => {
     expect(session.status).toBe('connected')
   })
 
+  it('sends the stop again when the connection drops after stopRecording()', async () => {
+    const { session } = await connectedSession()
+    const stop = JSON.stringify({ type: 'stop_recording' })
+    mockWsSession.readyState = WS_STATES.OPEN
+    session.stopRecording()
+    expect(mockWsSession.send.mock.calls.filter(([data]) => data === stop)).toHaveLength(1)
+
+    mockWsSession.send.mockClear()
+    mockWsSession.onconnecting?.({ connection: 2, attempt: 1 })
+    mockWsSession.onopen?.({ connection: 2, attempt: 1 })
+
+    expect(mockWsSession.send.mock.calls.filter(([data]) => data === stop)).toHaveLength(1)
+    expect(session.status).toBe('ending')
+  })
+
   it('only drops newly acknowledged audio from the resend buffer', async () => {
     const { session, errorSpy } = await connectedSession()
     session.sendAudio(new Uint8Array([1, 2, 3, 4, 5, 6]))

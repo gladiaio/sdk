@@ -132,7 +132,7 @@ def test_sync_http_client_does_not_forward_x_gladia_key_on_cross_origin_redirect
   assert len(redirect_pair.captured) == 1
   assert redirect_pair.origin_captured[0].headers["x-gladia-key"] == SECRET_KEY
   assert "x-gladia-key" not in redirect_pair.captured[0].headers
-  assert redirect_pair.captured[0].headers["x-gladia-version"] == "SdkPython/test"
+  assert "x-gladia-version" not in redirect_pair.captured[0].headers
 
 
 def test_async_http_client_does_not_forward_x_gladia_key_on_cross_origin_redirect(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
+import warnings
 from pathlib import Path
 from typing import Any, BinaryIO, final
 from urllib.parse import urlparse
@@ -66,7 +68,8 @@ class PreRecordedV2AsyncClient:
     is used directly with that URL.
 
     Args:
-      audio_url: A local file path (str or Path), an open binary file object, or a URL (str).
+      audio_url: A local file path (Path), an open binary file object, or a URL (str). A file path
+        as a str is deprecated. Never pass untrusted input here: it could read any local file.
       options: Request fields for the pre-recorded job, as
         :class:`~gladiaio_sdk.v2.prerecorded.core.PreRecordedV2TranscriptionOptions` or a JSON-serializable
         dict (same keys as the API). Omitted keys use API defaults. Commonly used blocks:
@@ -132,6 +135,15 @@ class PreRecordedV2AsyncClient:
       opts = options if options is not None else PreRecordedV2TranscriptionOptions()
       base = opts.to_dict()
 
+    if isinstance(audio_url, str) and not self._core.is_url(audio_url):
+      warnings.warn(
+        "Passing a file path as a str to transcribe() is deprecated and will be removed in a future"
+        " major version: use pathlib.Path(path) instead. Never pass untrusted input to transcribe():"
+        " it could read any local file.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+
     if isinstance(audio_url, (str, Path)) and self._core.is_url(str(audio_url)):
       job_audio_url = str(audio_url)
     else:
@@ -160,6 +172,8 @@ class PreRecordedV2AsyncClient:
     resp = await self._http_client.post(
       "/v2/pre-recorded",
       json=body,
+      # Same key on every retry, so that a retry cannot create (and bill) a second job
+      headers={"Idempotency-Key": str(uuid.uuid4())},
       request_timeout=self._options.prerecorded_timeouts.create,
     )
     return PreRecordedV2InitTranscriptionResponse.from_json(resp.content)
@@ -270,7 +284,7 @@ class PreRecordedV2AsyncClient:
     endpoint = self._core.build_job_file_endpoint(job_id)
     resp = await self._http_client.get(
       endpoint,
-      {"request_timeout": self._options.prerecorded_timeouts.get},
+      {"request_timeout": self._options.prerecorded_timeouts.get_file},
     )
     return resp.content
 

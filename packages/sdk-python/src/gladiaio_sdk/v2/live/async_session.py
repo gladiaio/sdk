@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from typing import Any, final
-
-from pyee.asyncio import AsyncIOEventEmitter
 
 from gladiaio_sdk.client_options import Region
 from gladiaio_sdk.v2.live.types import (
@@ -24,6 +23,7 @@ from ...network import (
   WebSocketClient,
 )
 from ._helpers import (
+  AsyncLiveEventEmitter,
   LiveV2SessionEventsMixin,
   build_init_body,
   build_live_init_url,
@@ -78,7 +78,7 @@ class LiveV2AsyncSession(LiveV2SessionEventsMixin):
     self._api_url = api_url
 
     self._abort = asyncio.Event()
-    self._event_emitter = AsyncIOEventEmitter()
+    self._event_emitter = AsyncLiveEventEmitter()
     self._status: LiveV2SessionStatus = "starting"
     self._init_session_response: LiveV2InitResponse | None = existing_session
 
@@ -135,6 +135,8 @@ class LiveV2AsyncSession(LiveV2SessionEventsMixin):
       resp = await self._http_client.post(
         build_live_init_url(self._region),
         json=init_body_for(build_init_body(self._init_options), self._api_url),
+        # Same key on every retry, so that a retry cannot create a second session
+        headers={"Idempotency-Key": str(uuid.uuid4())},
       )
       return LiveV2InitResponse.from_json(resp.content)
     except Exception as err:
@@ -165,7 +167,9 @@ class LiveV2AsyncSession(LiveV2SessionEventsMixin):
       if self._abort.is_set():
         return
 
-      self._status = "connecting"
+      # A reconnect after stop_recording() keeps "ending", for _on_open to send the stop again
+      if self._status != "ending":
+        self._status = "connecting"
       attempt = int(info.get("attempt", 1))
       _ = self._event_emitter.emit("connecting", LiveV2ConnectingMessage(attempt=attempt))
 
@@ -234,12 +238,11 @@ class LiveV2AsyncSession(LiveV2SessionEventsMixin):
     ws.onclose = _on_close
 
   def _do_destroy(self, code: int = 1006, reason: str | None = None) -> None:
-    if self._status == "ended":
+    if self._abort.is_set():
       return
+    self._abort.set()
 
     self._status = emit_session_ending_events(self._event_emitter, self._status, code, reason)
-
-    self._abort.set()
 
     # Cancel tasks
     for task in (self._connect_ws_task, self._start_session_task, self._init_session_task):

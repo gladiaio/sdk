@@ -92,7 +92,7 @@ def partial_options(
 def test_connect_and_message(monkeypatch):
   fake = FakeWS(messages=["hello"])
 
-  async def fake_connect(url, open_timeout=None):  # noqa: ARG001
+  async def fake_connect(url, open_timeout=None, **_):  # noqa: ARG001
     return fake
 
   import gladiaio_sdk.network.websocket_client as ws_client_mod
@@ -120,7 +120,7 @@ def test_connect_and_message(monkeypatch):
 def test_send_when_open(monkeypatch):
   fake = FakeWS()
 
-  async def fake_connect(url, open_timeout=None):  # noqa: ARG001
+  async def fake_connect(url, open_timeout=None, **_):  # noqa: ARG001
     return fake
 
   import gladiaio_sdk.network.websocket_client as ws_client_mod
@@ -144,7 +144,7 @@ def test_send_when_open(monkeypatch):
 def test_send_when_not_open(monkeypatch):
   fake = FakeWS()
 
-  async def fake_connect(url, open_timeout=None):  # noqa: ARG001
+  async def fake_connect(url, open_timeout=None, **_):  # noqa: ARG001
     return fake
 
   import gladiaio_sdk.network.websocket_client as ws_client_mod
@@ -164,7 +164,7 @@ def test_send_when_not_open(monkeypatch):
 def test_close_manually(monkeypatch):
   fake = FakeWS()
 
-  async def fake_connect(url, open_timeout=None):  # noqa: ARG001
+  async def fake_connect(url, open_timeout=None, **_):  # noqa: ARG001
     return fake
 
   import gladiaio_sdk.network.websocket_client as ws_client_mod
@@ -186,7 +186,7 @@ def test_close_manually(monkeypatch):
 
 
 def test_timeout(monkeypatch):
-  async def fake_connect(url, open_timeout: float):  # noqa: ARG001
+  async def fake_connect(url, open_timeout: float, **_):  # noqa: ARG001
     await asyncio.sleep(open_timeout)
     raise asyncio.TimeoutError()
 

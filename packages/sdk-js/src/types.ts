@@ -6,7 +6,7 @@ import type { Headers } from './network/types.js'
 export type HttpRetryOptions = {
   /**
    * Maximum number of attempts for an HTTP request.
-   * 0 for unlimited. 1 for no retry.
+   * 0 or 1 for no retry.
    *
    * Default is 2.
    */
@@ -22,8 +22,9 @@ export type HttpRetryOptions = {
   /**
    * The function used to determine the delay between retries.
    * It takes one parameter, attemptCount, starting at 1.
+   * A longer `Retry-After` sent with a 429 or a 503 is honoured, up to the request timeout.
    *
-   * Default is (attemptCount) => Math.min(0, 0.3 * (2 ** (attemptCount - 1)) * 1_000, 10_000)
+   * Default is (attemptCount) => Math.min(0.3 * (2 ** (attemptCount - 1)) * 1_000, 10_000)
    */
   delay?: (attemptCount: number) => number
 }
@@ -34,7 +35,7 @@ export type HttpRetryOptions = {
 export type WebSocketRetryOptions = {
   /**
    * Maximum number of attempts for a WS connection.
-   * 0 for unlimited. 1 for no retry.
+   * 0 or 1 for no retry.
    * Once connected, the number of attempts to reconnect is reset.
    *
    * Default is 5.
@@ -45,15 +46,15 @@ export type WebSocketRetryOptions = {
    * The function used to determine the delay between retries.
    * It takes one parameter, attemptCount, starting at 1.
    *
-   * Default is (attemptCount) => Math.min(0, 0.3 * (2 ** (attemptCount - 1)) * 1_000, 2_000)
+   * Default is (attemptCount) => Math.min(0.3 * (2 ** (attemptCount - 1)) * 1_000, 2_000)
    */
   delay?: (attemptCount: number) => number
 
   /**
-   * Maximum number of WS connections.
-   * 0 for unlimited. 1 for no reconnection.
+   * Maximum number of WS connections over a whole live session, the first one included.
+   * 0 or 1 for no reconnection, Infinity for no limit.
    *
-   * Default is 0.
+   * Default is 10.
    */
   maxConnections?: number
 
@@ -111,8 +112,8 @@ export type GladiaClientOptions = {
    * Your Gladia API key.
    * You can obtain one by going to https://app.gladia.io.
    *
-   * If you are using this client from a browser or in public code, you can omit it and give a different baseUrl pointing to a server you control.
-   * The server will have to act as a proxy to https://api.gladia.io and only add the header "x-gladia-key" with your API key.
+   * Never set it in a browser or in any code your users receive: they could read it. Omit it there and set `apiUrl` to a server you control.
+   * That server has to check who the user is, act as a proxy to https://api.gladia.io and add the header "x-gladia-key" with your API key.
    *
    * If not provided, the client will use the API key from the environment variable GLADIA_API_KEY.
    */
@@ -171,6 +172,12 @@ export type GladiaClientOptions = {
    * Default is 10_000.
    */
   wsTimeout?: number
+
+  /**
+   * Hosts a live session may connect to, besides the one of `apiUrl` and Gladia's own hosts.
+   * Only needed when your deployment serves its WebSockets from another host than its API.
+   */
+  wsTrustedHosts?: string[]
 
   /**
    * Pre-recorded V2 per-operation timeouts. See {@link PreRecordedV2Timeouts}.

@@ -63,7 +63,7 @@ const defaultOptions: InternalGladiaClientOptions = {
       [4500, 9999],
     ],
     delay: defaultWsDelay,
-    maxConnections: 0,
+    maxConnections: 10,
   },
   wsTimeout: 10_000,
   prerecordedTimeouts: {

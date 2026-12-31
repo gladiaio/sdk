@@ -1,7 +1,8 @@
-import { buildUrl, sleep } from '../helpers.js'
+import { buildUrl, normalizeAttemptLimit, sleep } from '../helpers.js'
 import type { WebSocketRetryOptions } from '../types.js'
 import { newWebSocket, WS_STATES, type IsoWS } from './iso-ws.js'
 import { ResumeKeyHolder, WS_CLOSE_UNAUTHORIZED } from './resumeKey.js'
+import { assertTrustedWsUrl } from './wsUrl.js'
 
 export { WS_STATES } from './iso-ws.js'
 
@@ -11,6 +12,8 @@ export type WebSocketClientOptions = {
   timeout: number
   /** Ask the server for a resume key and reconnect with it (see resumeKey.ts). Default is false. */
   resumeKey?: boolean
+  /** Hosts a session may connect to, besides the one of `baseUrl` and Gladia's. */
+  trustedHosts?: string[] | undefined
 }
 
 function matchesCloseCode(code: number, list: (number | [number, number])[]): boolean {
@@ -70,27 +73,28 @@ export class WebSocketClient {
   private readonly retry: Required<WebSocketRetryOptions>
   private readonly timeout: number
   private readonly resumeKey: boolean
+  private readonly trustedHosts: string[]
 
   constructor(options: WebSocketClientOptions) {
     this.baseUrl = options.baseUrl
     this.retry = options.retry
     this.timeout = options.timeout
     this.resumeKey = options.resumeKey ?? false
+    this.trustedHosts = options.trustedHosts ?? []
 
-    // Ensure maxAttemptsPerConnection, maxDelay, maxConnections and timeout are non-negative integers
-    this.retry.maxAttemptsPerConnection = Math.max(
-      0,
-      Math.floor(this.retry.maxAttemptsPerConnection)
-    )
-    this.retry.maxConnections = Math.max(0, Math.floor(this.retry.maxConnections))
+    this.retry.maxAttemptsPerConnection = normalizeAttemptLimit(this.retry.maxAttemptsPerConnection)
+    this.retry.maxConnections = normalizeAttemptLimit(this.retry.maxConnections)
     this.timeout = Math.max(0, Math.floor(this.timeout))
   }
 
+  /** @throws if `url` is not on the API host: the session would send the audio elsewhere. */
   createSession(url: string): WebSocketSession {
+    const sessionUrl = buildUrl(this.baseUrl, url)
+    assertTrustedWsUrl(sessionUrl, new URL(this.baseUrl), this.trustedHosts)
     return new WebSocketSession({
       retry: this.retry,
       timeout: this.timeout,
-      url: buildUrl(this.baseUrl, url),
+      url: sessionUrl,
       resumeKey: this.resumeKey,
     })
   }
@@ -233,9 +237,7 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
 
       this.clearConnectionTimeout()
 
-      const noRetry =
-        this.retry.maxAttemptsPerConnection > 0 &&
-        this.connectionAttempt >= this.retry.maxAttemptsPerConnection
+      const noRetry = this.connectionAttempt >= this.retry.maxAttemptsPerConnection
       if (noRetry) {
         this.onerror?.(new Error('WebSocket connection error', { cause: err }))
         this.close(1006, 'WebSocket connection error')
@@ -299,7 +301,7 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
         }
 
         if (
-          (this.retry.maxConnections > 0 && this.connectionCount >= this.retry.maxConnections) ||
+          this.connectionCount >= this.retry.maxConnections ||
           event.code === WS_CLOSE_UNAUTHORIZED ||
           !matchesCloseCode(event.code, this.retry.closeCodes)
         ) {
@@ -307,13 +309,26 @@ class WebSocketSession implements Omit<IsoWS, 'onopen'> {
           return
         }
 
-        this.connect()
+        this.reconnect()
       }
 
       this.#ws = ws
       this._readyState = WS_STATES.OPEN
       this.onopen?.({ connection: this.connectionCount, attempt: this.connectionAttempt })
     }
+  }
+
+  /**
+   * Open a new connection after a retryable close. The first one is immediate, so that a dropped
+   * connection resumes at once; the next ones wait, as the server may close every one of them.
+   */
+  private async reconnect(): Promise<void> {
+    this._readyState = WS_STATES.CONNECTING
+    if (this.connectionCount > 1) {
+      await sleep(this.retry.delay(this.connectionCount - 1))
+      if (this.readyState !== WS_STATES.CONNECTING) return
+    }
+    await this.connect()
   }
 
   private clearConnectionTimeout(): void {

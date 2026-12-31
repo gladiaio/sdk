@@ -15,7 +15,7 @@ import type {
 type InternalHttpRetryOptions = Required<HttpRetryOptions>
 type InternalWebSocketRetryOptions = Required<WebSocketRetryOptions>
 
-type OptionalGladiaClientOptions = 'apiKey' | 'region'
+type OptionalGladiaClientOptions = 'apiKey' | 'region' | 'wsTrustedHosts'
 
 export type InternalGladiaClientOptions = Pick<GladiaClientOptions, OptionalGladiaClientOptions> &
   Required<

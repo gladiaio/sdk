@@ -387,19 +387,11 @@ describe('HttpClient', () => {
     expect(calls).toBe(2) // Initial attempt + 1 retry
   })
 
-  it('retries unlimited times with limit 0', async () => {
+  it('does not retry with limit 0', async () => {
     let calls = 0
     mockFetch.mockImplementation(() => {
       calls += 1
-      if (calls < 5) {
-        return Promise.resolve(
-          new Response('', {
-            status: 500,
-            statusText: 'Internal Server Error',
-          })
-        )
-      }
-      return Promise.resolve(new Response('ok', { status: 200 }))
+      return Promise.resolve(new Response('', { status: 500 }))
     })
 
     const client = new HttpClient({
@@ -408,9 +400,8 @@ describe('HttpClient', () => {
       timeout: 2_000,
     })
 
-    const res = await client.get(`${BASE}/test`)
-    expect(res.ok).toBe(true)
-    expect(calls).toBe(5) // Initial attempt + 4 retries
+    await expect(client.get(`${BASE}/test`)).rejects.toBeInstanceOf(HttpError)
+    expect(calls).toBe(1)
   })
 
   it('applies queryParams from client options to all requests', async () => {

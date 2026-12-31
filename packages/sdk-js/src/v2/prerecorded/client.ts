@@ -1,4 +1,4 @@
-import { sleep } from '../../helpers.js'
+import { randomUuid, sleep } from '../../helpers.js'
 import type { InternalGladiaClientOptions } from '../../internal_types.js'
 import { HttpClient } from '../../network/httpClient.js'
 import type { QueryParams } from '../../types.js'
@@ -20,6 +20,19 @@ function isUrl(s: string): boolean {
   } catch {
     return false
   }
+}
+
+let warnedTranscribePath = false
+
+/** `transcribe` reads any string that is not a URL as a file: unsafe with untrusted input. */
+function warnTranscribePath(): void {
+  if (warnedTranscribePath) return
+  warnedTranscribePath = true
+  console.warn(
+    '@gladiaio/sdk: passing a file path to transcribe() is deprecated and will be removed in a ' +
+      'future major version. Upload the file with uploadFile(path), then pass its audio_url. ' +
+      'Never pass untrusted input to transcribe() or uploadFile(): it could read any local file.'
+  )
 }
 
 function resolveFlowDeadlineMs(
@@ -74,12 +87,15 @@ export class PreRecordedV2Client {
           'Upload by file path is only supported in Node.js. In the browser, use a File or Blob.'
         )
       }
-      const { readFileSync } = await import('fs')
+      const { openAsBlob } = await import('fs')
+      const { stat } = await import('fs/promises')
       const { basename } = await import('path')
-      const fileBuffer = readFileSync(audio_url)
-      const filename = basename(audio_url)
-      const blob = new Blob([fileBuffer], { type: 'application/octet-stream' })
-      formData.append('audio', blob, filename)
+      if (!(await stat(audio_url)).isFile()) {
+        throw new Error(`Cannot upload "${audio_url}": it is not a regular file.`)
+      }
+      // Read from the disk as it is sent, not loaded in memory first
+      const blob = await openAsBlob(audio_url, { type: 'application/octet-stream' })
+      formData.append('audio', blob, basename(audio_url))
     } else {
       formData.append('audio', audio_url)
     }
@@ -102,7 +118,8 @@ export class PreRecordedV2Client {
   ): Promise<PreRecordedV2InitTranscriptionResponse> {
     return this.httpClient.post<PreRecordedV2InitTranscriptionResponse>('/v2/pre-recorded', {
       body: JSON.stringify(options),
-      headers: { 'content-type': 'application/json' },
+      // Same key on every retry, so that a retry cannot create (and bill) a second job
+      headers: { 'content-type': 'application/json', 'idempotency-key': randomUuid() },
       requestTimeout: this.prerecordedTimeouts.create,
     })
   }
@@ -120,7 +137,8 @@ export class PreRecordedV2Client {
   ): Promise<PreRecordedV2InitTranscriptionResponse> {
     return this.httpClient.post<PreRecordedV2InitTranscriptionResponse>('/v2/pre-recorded', {
       body: JSON.stringify(options),
-      headers: { 'content-type': 'application/json' },
+      // Same key on every retry, so that a retry cannot create (and bill) a second job
+      headers: { 'content-type': 'application/json', 'idempotency-key': randomUuid() },
       requestTimeout: this.prerecordedTimeouts.create,
     })
   }
@@ -286,6 +304,7 @@ export class PreRecordedV2Client {
     options?: Omit<PreRecordedV2InitTranscriptionRequest, 'audio_url'>,
     { interval = 3_000, timeout }: { interval?: number; timeout?: number | null } = {}
   ): Promise<PreRecordedV2Response> {
+    if (typeof audio_url === 'string' && !isUrl(audio_url)) warnTranscribePath()
     const uploadResponse =
       typeof audio_url === 'string' && isUrl(audio_url)
         ? audio_url
@@ -319,6 +338,7 @@ export class PreRecordedV2Client {
     options?: Record<string, unknown>,
     { interval = 3_000, timeout }: { interval?: number; timeout?: number | null } = {}
   ): Promise<PreRecordedV2Response> {
+    if (typeof audio_url === 'string' && !isUrl(audio_url)) warnTranscribePath()
     const uploadResponse =
       typeof audio_url === 'string' && isUrl(audio_url)
         ? audio_url
