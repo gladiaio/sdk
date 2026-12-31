@@ -1,9 +1,11 @@
 name: Publish
 
 # Runs when a `release/<project>@X.Y.Z` pull request opened by the Release workflow is merged:
-# verifies the merge commit, publishes the project to npm or PyPI, then creates the
-# `<project>@X.Y.Z` tag and GitHub release on that commit.
-# Run it manually to retry a failed publish of the current version of a project.
+# checks that it only bumps the version, verifies the merge commit, publishes the project to npm
+# or PyPI, then creates the `<project>@X.Y.Z` tag and GitHub release on that commit.
+# Run it manually on main to retry a failed publish of the current version of a project.
+#
+# No cache is restored here: a published package must only come from this commit and its lockfiles.
 
 on:
   pull_request:
@@ -37,6 +39,9 @@ jobs:
       )
     name: Read release context
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       project: ${{ steps.release.outputs.project }}
       expected-version: ${{ steps.release.outputs.expected-version }}
@@ -49,6 +54,10 @@ jobs:
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "Only main can be published, not ${GITHUB_REF}." >&2
+              exit 1
+            fi
             echo "project=${INPUT_PROJECT}" >> "$GITHUB_OUTPUT"
             echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
             exit 0
@@ -61,6 +70,25 @@ jobs:
           echo "project=${tag%%@*}" >> "$GITHUB_OUTPUT"
           echo "expected-version=${tag#*@}" >> "$GITHUB_OUTPUT"
           echo "sha=${MERGE_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ steps.release.outputs.sha }}
+          persist-credentials: false
+
+      - name: Check that the pull request is a release
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PROJECT: ${{ steps.release.outputs.project }}
+          VERSION: ${{ steps.release.outputs.expected-version }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+            | jq --slurp --arg author "$PR_AUTHOR" '{author: $author, files: add}' \
+            | node tools/scripts/check-release-pr.mjs "$PROJECT" "$VERSION"
 
   verify:
     needs: context
@@ -78,20 +106,23 @@ jobs:
           ref: ${{ needs.context.outputs.sha }}
           fetch-depth: 0
           lfs: true
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
+          no-cache: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           package-manager-cache: false
-      - run: bun install
+      - run: bun install --frozen-lockfile
 
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          enable-cache: true
+          version: '0.10.10'
+          enable-cache: false
       - name: Install Python deps
         run: bun nx run-many -t sync
 
@@ -115,6 +146,8 @@ jobs:
     needs: [context, verify]
     name: Publish ${{ needs.context.outputs.project }}
     runs-on: ubuntu-latest
+    # Required reviewers and allowed branches are set on this environment (repository settings).
+    environment: publish
     # Job-level so that closing unrelated PRs does not cancel a pending publish.
     concurrency:
       group: '${{ github.workflow }}-${{ needs.context.outputs.project }}'
@@ -133,22 +166,25 @@ jobs:
         with:
           ref: ${{ needs.context.outputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
+          no-cache: true
       # Node 24 ships npm >= 11.5.1, which publishes through npm trusted publishing: it exchanges
       # the GitHub OIDC token for a short-lived credential (with provenance). No NPM_TOKEN needed.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           package-manager-cache: false
-      - run: bun install
+      - run: bun install --frozen-lockfile
 
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          enable-cache: true
+          version: '0.10.10'
+          enable-cache: false
       - name: Install Python deps
         run: bun nx run-many -t sync
 

@@ -14,6 +14,8 @@ dev = [
   "pytest>=9.0.3",
   "pytest-asyncio>=1.2.0",
   "pytest-sugar>=1.0.0",
+  "pyright==1.1.414",
+  "pysentry-rs==0.5.1",
 ]
 
 [tool.ruff]

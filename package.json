@@ -28,6 +28,7 @@
     "@types/node": "20.19.9",
     "@vitest/coverage-v8": "^4.1.8",
     "@vitest/ui": "^4.1.8",
+    "audit-ci": "7.1.0",
     "eslint": "^9.37.0",
     "jiti": "2.6.1",
     "nx": "22.7.12",
