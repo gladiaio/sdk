@@ -5,7 +5,7 @@
 Before you begin, ensure you have the following installed on your system:
 
 - **Node.js** (latest [Active LTS](https://nodejs.org/en/about/previous-releases#looking-for-the-latest-release-of-a-version-branch))
-- **Bun**: https://bun.com/docs/installation
+- **Bun** (the version in `.bun-version`, which CI uses): https://bun.com/docs/installation
 - **uv**: https://docs.astral.sh/uv/getting-started/installation/
 
 Run the following commands to check everything is correctly installed:
@@ -127,8 +127,8 @@ Each SDK is released independently through a pull request, since `main` only acc
    ```
 
 2. Run **Actions > Release > Run workflow** with the project (`sdk-js` or `sdk-python`) and the version (for example `2.3.0`). It opens a `chore(release): sdk-js@2.3.0` pull request from the `release/sdk-js@2.3.0` branch, which bumps the manifest, the version file, the lockfiles and the changelog.
-3. Review and merge the pull request once CI is green.
-4. Merging it runs the **Publish** workflow: it checks that the merged version matches the branch, runs the checks, publishes the package to npm or PyPI, and creates the `sdk-js@2.3.0` tag and GitHub release on the merge commit.
+3. Review and merge the pull request once CI is green. Do not add commits to it.
+4. Merging it runs the **Publish** workflow: it checks that the pull request was opened by the release app and only bumps the version, that the merged version matches the branch, runs the checks, publishes the package to npm or PyPI, and creates the `sdk-js@2.3.0` tag and GitHub release on the merge commit.
 
 If publishing fails, fix the cause and run **Actions > Publish > Run workflow** on `main` with the project to retry. It skips the GitHub release if the tag already exists.
 
@@ -137,3 +137,11 @@ To bump the version locally without the workflow (it does not commit), run:
 ```sh
 bun run release -- --project sdk-js --version 2.3.0
 ```
+
+### Repository settings
+
+Some protections cannot be set from the code of the repository, and need an administrator:
+
+- The `publish` environment: required reviewers, and deployments from `main` only.
+- The `e2e` environment: it holds the `GLADIA_API_KEY` secret, which must not exist at the repository level. A workflow edited on a branch could read it there.
+- The `main` ruleset: require the CI checks to pass.

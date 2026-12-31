@@ -34,15 +34,17 @@ gladia_client = GladiaClient(api_key="your-api-key")
 
 ## Pre-recorded transcription
 
-**`transcribe()`** accepts a path, **`Path`**, binary file object, or **`http(s)` URL**. It uploads when needed, then polls until the job completes.
+**`transcribe()`** accepts a **`pathlib.Path`**, binary file object, or **`http(s)` URL**. It uploads when needed, then polls until the job completes.
 
 ```python
+from pathlib import Path
+
 from gladiaio_sdk import GladiaClient
 
 gladia_client = GladiaClient(api_key="your-api-key")
 
 transcription = gladia_client.prerecorded().transcribe(
-    "audio.mp3",
+    Path("audio.mp3"),
     {
         "language_config": {
             "languages": ["en"],
@@ -52,6 +54,10 @@ transcription = gladia_client.prerecorded().transcribe(
 
 print(transcription.result.transcription.full_transcript)
 ```
+
+> [!WARNING]
+> Never build a `Path` from a value that comes from your users. Passing a path as a `str` still works but is deprecated,
+> since a URL received from a user could then be a path on your server. It will be removed in the next major version.
 
 See all the [supported languages](https://docs.gladia.io/chapters/language/supported-languages) here!
 
@@ -63,6 +69,7 @@ Use **`prerecorded_async()`** and **`await`** the same methods. Options match th
 
 ```python
 import asyncio
+from pathlib import Path
 
 from gladiaio_sdk import GladiaClient
 
@@ -71,7 +78,7 @@ async def main() -> None:
     gladia_client = GladiaClient(api_key="your-api-key")
 
     transcription = await gladia_client.prerecorded_async().transcribe(
-        "audio.mp3",
+        Path("audio.mp3"),
         {
             "language_config": {
                 "languages": ["en"],
@@ -166,6 +173,21 @@ the session over, the SDK asks the server for a secret resume key and presents i
 do on your side. The key stays in memory: it is never in a URL, a log, an error or a `message` event.
 A server that does not support resume keys works as before, without this protection. Close code `4401` (a missing or
 wrong key, among others) always ends the session, whatever the WebSocket retry options.
+
+A session opens at most 10 connections, the first one included. Change it with
+**`WebSocketRetryOptions(max_connections=...)`**; `0` or `1` turns reconnections off.
+
+### Trusted WebSocket hosts
+
+The SDK only connects to the host of your `api_url` and to `gladia.io` and its subdomains, over TLS. If your deployment
+serves its WebSockets from another host, list it in **`ws_trusted_hosts`**:
+
+```python
+gladia_client = GladiaClient(
+    api_url="https://gladia.example.com",
+    ws_trusted_hosts=("gladia-ws.example.com",),
+)
+```
 
 ### Gladia Enterprise options
 

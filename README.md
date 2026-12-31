@@ -88,13 +88,15 @@ bun nx graph                            # Visualize project dependency graph
 Every pull request runs:
 
 - **build** — all packages compile successfully
-- **test** — unit and E2E tests pass
+- **test** — unit tests pass
 - **format:check** — Prettier (JS/TS) and Ruff (Python) formatting
 - **lint:check** — ESLint (JS/TS) and Ruff (Python) linting
 - **type:check** — `tsc --noEmit` (JS/TS) and `pyright` (Python)
 - **version:check** — generated version files are committed
 - **commitlint** — commit messages follow the conventional format
 - **security** — dependency audit
+
+E2E tests need the Gladia API key, so they never run on pull requests: the **E2E** workflow runs them on `main`. To run them on a branch, review its code, then start **Actions > E2E > Run workflow** on it.
 
 ## How to add a feature to an existing SDK
 
@@ -245,5 +247,5 @@ Add your new SDK to the package table at the top of this file and update any rel
 
 Releases are managed through GitHub Actions with independent versioning per SDK. The workflow is:
 
-1. **Release** — triggered manually via `workflow_dispatch`, bumps version, generates changelog, pushes tags.
-2. **Publish** — triggered by new version tags (`sdk-*@*`) or manually, builds and publishes to the relevant registry (npm, PyPI, etc.).
+1. **Release** — triggered manually via `workflow_dispatch`, bumps the version, generates the changelog and opens a release pull request.
+2. **Publish** — triggered by merging that pull request, or manually on `main`, builds and publishes to the relevant registry (npm, PyPI) and creates the tag.
