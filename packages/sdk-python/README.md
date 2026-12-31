@@ -57,6 +57,28 @@ See all the [supported languages](https://docs.gladia.io/chapters/language/suppo
 
 Pass the **options** as the second argument to enable all the features from **[Audio intelligence](https://docs.gladia.io/chapters/pre-recorded-stt/audio-intelligence)** — diarization, translation, PII redaction, and more.
 
+### Serialize transcription responses
+
+SDK responses are slotted dataclasses, not Pydantic models. To serialize a
+response, use its `to_dict()` or `to_json()` method. The former returns a
+dictionary for JSON-based application code, and the latter returns a JSON string.
+
+```python
+import json
+
+payload = transcription.to_dict()
+json_text = transcription.to_json()
+
+assert json.loads(json_text) == payload
+```
+
+These methods preserve nested transcription data, including fields returned by
+the API that are not yet in the SDK's generated types. Optional fields with
+`None` values may be omitted. Do not serialize a response via `__dict__` (it
+can be empty for slotted objects) or expect Pydantic's `model_dump()` API.
+Transcription data may contain sensitive content, so handle stored JSON as you
+would the original audio and results.
+
 ### Async pre-recorded
 
 Use **`prerecorded_async()`** and **`await`** the same methods. Options match the sync API.
